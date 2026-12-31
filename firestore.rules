@@ -247,6 +247,16 @@ service cloud.firestore {
           isValidPreferences(incoming(), userId);
         allow delete: if isOwner(userId) && isValidId(prefId);
       }
+
+      // Encrypted server-side AI credentials: NEVER readable or writable by clients.
+      // Accessed exclusively by trusted Vercel serverless routes via Firebase Admin SDK.
+      match /aiCredentials/{providerId} {
+        allow read, write: if false;
+      }
+
+      match /aiSettings/{docId} {
+        allow read, write: if false;
+      }
     }
   }
 }

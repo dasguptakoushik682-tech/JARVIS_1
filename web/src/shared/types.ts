@@ -30,6 +30,7 @@ export type CoreState =
   | 'thinking'
   | 'speaking'
   | 'executing'
+  | 'success'
   | 'offline'
   | 'muted'
   | 'error';

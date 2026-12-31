@@ -359,3 +359,30 @@ test("Preferences reject private API key fields", async () => {
   );
 });
 
+test("Client SDKs cannot read or write encrypted server-only aiCredentials or aiSettings", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc(`users/${ALICE_UID}/aiCredentials/gemini`).set({
+      ciphertext: "encrypted-blob",
+      iv: "random-iv",
+      authTag: "gcm-tag",
+      maskedKey: "••••abcd",
+      model: "gemini-2.5-flash",
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+
+  await assertFails(alice.doc(`users/${ALICE_UID}/aiCredentials/gemini`).get());
+  await assertFails(alice.collection(`users/${ALICE_UID}/aiCredentials`).get());
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/aiCredentials/gemini`).set({ apiKey: "leak" })
+  );
+  await assertFails(alice.doc(`users/${ALICE_UID}/aiCredentials/gemini`).delete());
+  await assertFails(unauth.doc(`users/${ALICE_UID}/aiCredentials/gemini`).get());
+  await assertFails(alice.doc(`users/${ALICE_UID}/aiSettings/config`).get());
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/aiSettings/config`).set({ activeProvider: "openai" })
+  );
+});
+

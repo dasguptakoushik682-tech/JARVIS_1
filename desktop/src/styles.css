@@ -4,11 +4,13 @@
   --surface: #071429;
   --primary: #00d4ff;
   --secondary: #38f6ff;
+  --accent: #7c3aed;
   --text: #e6f4ff;
   --muted: #89a8c7;
   --border: rgba(0, 212, 255, 0.35);
   --danger: #ff4d6a;
   --success: #00e699;
+  --warning: #ffb020;
 }
 
 * {
@@ -22,94 +24,229 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-family: 'Orbitron', 'Rajdhani', 'Segoe UI', system-ui, sans-serif;
 }
 
 .hud-shell {
   display: grid;
-  grid-template-rows: 60px 1fr;
+  grid-template-rows: 68px 1fr 56px;
   height: 100vh;
+  position: relative;
+  overflow: hidden;
+  background-image:
+    radial-gradient(ellipse 60% 50% at 50% 45%, rgba(0, 212, 255, 0.14), transparent 65%),
+    linear-gradient(180deg, rgba(0, 8, 22, 0.94), var(--bg));
+}
+
+.hud-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(0, 212, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 212, 255, 0.05) 1px, transparent 1px);
+  background-size: 46px 46px;
+}
+
+.hud-shell > * {
+  position: relative;
+  z-index: 1;
 }
 
 .hud-topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
   padding: 0 20px;
-  background: rgba(7, 20, 41, 0.9);
+  background: linear-gradient(180deg, rgba(4, 16, 36, 0.96), rgba(3, 12, 28, 0.78));
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 28px rgba(0, 212, 255, 0.14);
+}
+
+.wordmark {
+  margin: 0;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.34em;
+  color: var(--primary);
+  text-shadow: 0 0 18px rgba(0, 212, 255, 0.75);
+}
+
+.wordmark-sub {
+  text-align: center;
+  font-size: 9px;
+  letter-spacing: 0.4em;
+  color: var(--secondary);
+  opacity: 0.85;
 }
 
 .hud-grid {
   display: grid;
-  grid-template-columns: 280px 1fr 300px;
-  gap: 16px;
-  padding: 16px;
+  grid-template-columns: 290px 1fr 310px;
+  gap: 14px;
+  padding: 14px 18px;
   overflow: hidden;
 }
 
-.glass-panel {
-  background: rgba(7, 20, 41, 0.72);
+.hud-panel {
+  background: linear-gradient(160deg, rgba(6, 20, 44, 0.84), rgba(3, 12, 28, 0.8));
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 16px;
+  padding: 14px 16px;
   overflow-y: auto;
+  position: relative;
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+  box-shadow: inset 0 0 24px rgba(0, 212, 255, 0.08);
+  font-family: 'Rajdhani', 'Segoe UI', system-ui, sans-serif;
 }
 
-.core-ring {
-  width: 210px;
-  height: 210px;
-  border-radius: 50%;
-  border: 3px solid var(--primary);
-  box-shadow: 0 0 36px rgba(0, 212, 255, 0.45), inset 0 0 28px rgba(0, 212, 255, 0.25);
+.hud-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+}
+
+.panel-title {
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(0, 212, 255, 0.22);
+  font-family: 'Orbitron', 'Segoe UI', sans-serif;
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  color: var(--primary);
+  text-transform: uppercase;
+}
+
+.metric-row {
+  margin-bottom: 8px;
+}
+
+.metric-label {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  animation: pulse 3s ease-in-out infinite;
-  margin: 16px auto;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 3px;
 }
 
-@keyframes pulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.04); }
+.metric-track {
+  height: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(0, 212, 255, 0.25);
+  overflow: hidden;
+}
+
+.metric-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--primary), var(--secondary));
+  box-shadow: 0 0 10px var(--primary);
+  transition: width 400ms ease;
+}
+
+.reactor-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 4px auto 8px;
+}
+
+.reactor-spin-slow {
+  transform-origin: 140px 140px;
+  animation: dSpin 22s linear infinite;
+}
+
+.reactor-spin-rev {
+  transform-origin: 140px 140px;
+  animation: dSpinRev 16s linear infinite;
+}
+
+@keyframes dSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes dSpinRev {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
 }
 
 .hud-btn {
-  background: rgba(0, 212, 255, 0.12);
+  background: rgba(0, 212, 255, 0.1);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   cursor: pointer;
+  font-family: 'Rajdhani', 'Segoe UI', sans-serif;
+  font-weight: 600;
   font-size: 13px;
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  transition: 140ms ease;
 }
 
 .hud-btn:hover {
   background: rgba(0, 212, 255, 0.24);
+  border-color: var(--primary);
 }
 
 .hud-btn.danger {
   border-color: var(--danger);
   color: var(--danger);
+  background: rgba(255, 77, 106, 0.1);
 }
 
 .hud-input {
   width: 100%;
-  padding: 9px 12px;
-  background: rgba(3, 10, 24, 0.85);
+  padding: 8px 12px;
+  background: rgba(3, 10, 24, 0.88);
   border: 1px solid var(--border);
-  border-radius: 8px;
   color: var(--text);
+  font-family: 'Rajdhani', 'Segoe UI', sans-serif;
+  font-size: 14px;
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+}
+
+.desktop-dock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 18px;
+  background: linear-gradient(180deg, rgba(6, 22, 48, 0.94), rgba(2, 10, 24, 0.98));
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 24px rgba(0, 212, 255, 0.16);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--secondary);
 }
 
 .welcome-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(3, 10, 24, 0.96);
+  background: rgba(3, 10, 24, 0.97);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   z-index: 50;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reactor-spin-slow,
+  .reactor-spin-rev {
+    animation: none !important;
+  }
 }

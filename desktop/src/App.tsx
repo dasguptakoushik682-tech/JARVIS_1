@@ -17,6 +17,68 @@ function getLocalGreeting(owner = 'Koushik'): string {
   return `Good night, ${owner}!`;
 }
 
+function DesktopReactor({ primary, secondary, status }: { primary: string; secondary: string; status: string }) {
+  return (
+    <div className="reactor-wrap">
+      <svg viewBox="0 0 280 280" width="210" height="210" aria-label={`JARVIS Core ${status}`}>
+        <defs>
+          <radialGradient id="dBg" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={primary} stopOpacity="0.4" />
+            <stop offset="65%" stopColor={primary} stopOpacity="0.06" />
+            <stop offset="100%" stopColor={primary} stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <circle cx="140" cy="140" r="130" fill="url(#dBg)" />
+        <circle
+          cx="140"
+          cy="140"
+          r="116"
+          fill="none"
+          stroke={primary}
+          strokeWidth="3.5"
+          strokeDasharray="60 22 36 22"
+          className="reactor-spin-slow"
+        />
+        <circle
+          cx="140"
+          cy="140"
+          r="94"
+          fill="none"
+          stroke={secondary}
+          strokeWidth="2"
+          strokeDasharray="16 8 4 8"
+          className="reactor-spin-rev"
+        />
+        <circle cx="140" cy="140" r="64" fill="rgba(3, 12, 28, 0.85)" stroke={primary} strokeWidth="2" />
+        <polygon
+          points="140,180 174,118 106,118"
+          fill="rgba(0, 212, 255, 0.16)"
+          stroke={secondary}
+          strokeWidth="2.8"
+          strokeLinejoin="round"
+        />
+        <circle cx="140" cy="142" r="7" fill="#FFFFFF" />
+      </svg>
+      <div style={{ fontSize: 10, letterSpacing: '0.24em', color: primary, marginTop: -8 }}>{status}</div>
+    </div>
+  );
+}
+
+function MetricBar({ label, valueText, percent }: { label: string; valueText: string; percent: number | null }) {
+  const pct = percent == null ? 0 : Math.max(0, Math.min(100, percent));
+  return (
+    <div className="metric-row">
+      <div className="metric-label">
+        <span>{label}</span>
+        <span style={{ color: 'var(--muted)' }}>{valueText}</span>
+      </div>
+      <div className="metric-track">
+        <div className="metric-fill" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [themeId, setThemeId] = useState<JarvisThemeId>(DEFAULT_PREFERENCES.themeId);
   const [showWelcome, setShowWelcome] = useState(true);
@@ -39,7 +101,7 @@ export default function App() {
   });
 
   useEffect(() => {
-    const timer = setTimeout(() => setShowWelcome(false), 2000);
+    const timer = setTimeout(() => setShowWelcome(false), 1800);
     window.jarvisDesktop?.onTrayState((s) => {
       setPaused(s.paused);
     });
@@ -73,6 +135,17 @@ export default function App() {
     setLastResult(`${String(res.status || 'INFO')}: ${String(res.message || '')}`);
   }
 
+  const cpuPct = typeof telemetry.cpuPercent === 'number' ? telemetry.cpuPercent : null;
+  const ramUsed = typeof telemetry.ramUsedGb === 'number' ? telemetry.ramUsedGb : null;
+  const ramTotal = typeof telemetry.ramTotalGb === 'number' ? telemetry.ramTotalGb : null;
+  const ramPct = ramUsed != null && ramTotal ? (ramUsed / ramTotal) * 100 : null;
+  const storUsed = typeof telemetry.storageUsedGb === 'number' ? telemetry.storageUsedGb : null;
+  const storTotal = typeof telemetry.storageTotalGb === 'number' ? telemetry.storageTotalGb : null;
+  const storPct = storUsed != null && storTotal ? (storUsed / storTotal) * 100 : null;
+  const batPct = typeof telemetry.batteryPercent === 'number' ? telemetry.batteryPercent : null;
+  const gpuObj = telemetry.gpu && typeof telemetry.gpu === 'object' ? (telemetry.gpu as Record<string, unknown>) : null;
+  const gpuPct = gpuObj && typeof gpuObj.utilizationPercent === 'number' ? gpuObj.utilizationPercent : null;
+
   return (
     <div
       className="hud-shell"
@@ -81,30 +154,34 @@ export default function App() {
         ['--surface' as string]: palette.surface,
         ['--primary' as string]: palette.primary,
         ['--secondary' as string]: palette.secondary,
+        ['--accent' as string]: palette.accent,
         ['--text' as string]: palette.onBackground,
         ['--muted' as string]: palette.onSurfaceMuted,
         ['--border' as string]: palette.borderGlow,
+        ['--success' as string]: palette.success,
+        ['--warning' as string]: palette.warning,
+        ['--danger' as string]: palette.danger,
       }}
     >
       {showWelcome && (
         <div className="welcome-overlay">
-          <div className="core-ring">
-            <strong style={{ color: palette.primary, letterSpacing: 4 }}>JARVIS</strong>
-            <span style={{ fontSize: 11, color: palette.secondary }}>INITIALIZING</span>
-          </div>
+          <DesktopReactor primary={palette.primary} secondary={palette.secondary} status="INITIALIZING" />
           <h1 style={{ color: palette.primary, marginBottom: 4 }}>{getLocalGreeting('Koushik')}</h1>
           <p style={{ color: palette.onSurfaceMuted }}>Siliguri, West Bengal, India • Windows 11 Command Center</p>
         </div>
       )}
 
       <header className="hud-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <strong style={{ letterSpacing: 3, color: palette.primary }}>JARVIS DESKTOP</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: 12, color: agentOnline ? palette.success : palette.warning }}>
             ● Agent {agentOnline ? 'Connected (127.0.0.1:8765)' : 'Offline'}
           </span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div>
+          <h1 className="wordmark">JARVIS</h1>
+          <div className="wordmark-sub">WINDOWS 11 COMMAND CENTER</div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <select className="hud-btn" value={themeId} onChange={(e) => setThemeId(e.target.value as JarvisThemeId)}>
             {THEME_OPTIONS.map((t) => (
               <option key={t.id} value={t.id}>{t.label}</option>
@@ -118,26 +195,40 @@ export default function App() {
               await window.jarvisDesktop?.agentSafety({ paused: next });
             }}
           >
-            {paused ? 'Resume' : 'Emergency Pause'}
+            {paused ? 'Resume' : 'Pause'}
           </button>
           <button className="hud-btn" onClick={() => window.jarvisDesktop?.quit()}>Exit</button>
         </div>
       </header>
 
       <main className="hud-grid">
-        {/* Left: System Monitor & Safety */}
-        <section className="glass-panel">
-          <h3 style={{ color: palette.primary, marginTop: 0 }}>System Monitor</h3>
-          <p>OS: {String(telemetry.os || 'Windows 11')}</p>
-          <p>CPU: {telemetry.cpuPercent != null ? `${telemetry.cpuPercent}%` : 'Waiting for agent'}</p>
-          <p>RAM: {telemetry.ramUsedGb != null ? `${telemetry.ramUsedGb} / ${telemetry.ramTotalGb} GB` : '—'}</p>
-          <p>Storage: {telemetry.storageUsedGb != null ? `${telemetry.storageUsedGb} / ${telemetry.storageTotalGb} GB` : '—'}</p>
-          <p>Battery: {telemetry.batteryPercent != null ? `${telemetry.batteryPercent}%` : 'AC / N/A'}</p>
-          {telemetry.gpu && (
-            <p>GPU: {String((telemetry.gpu as Record<string, unknown>).name)} ({String((telemetry.gpu as Record<string, unknown>).utilizationPercent)}%)</p>
-          )}
-          <hr style={{ borderColor: palette.borderGlow }} />
-          <label style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+        {/* Left: System Status & Safety */}
+        <section className="hud-panel">
+          <h3 className="panel-title">System Status</h3>
+          <p style={{ fontSize: 12, color: palette.onSurfaceMuted, marginTop: 0 }}>{String(telemetry.os || 'Windows 11')}</p>
+          <MetricBar label="CPU" valueText={cpuPct != null ? `${cpuPct}%` : 'Waiting'} percent={cpuPct} />
+          <MetricBar
+            label="GPU"
+            valueText={gpuObj ? `${String(gpuObj.name)} (${gpuPct ?? 0}%)` : 'Waiting'}
+            percent={gpuPct}
+          />
+          <MetricBar
+            label="RAM"
+            valueText={ramUsed != null && ramTotal != null ? `${ramUsed} / ${ramTotal} GB` : '—'}
+            percent={ramPct}
+          />
+          <MetricBar
+            label="Storage"
+            valueText={storUsed != null && storTotal != null ? `${storUsed} / ${storTotal} GB` : '—'}
+            percent={storPct}
+          />
+          <MetricBar
+            label="Battery"
+            valueText={batPct != null ? `${batPct}%` : 'AC / N/A'}
+            percent={batPct}
+          />
+          <hr style={{ borderColor: palette.borderGlow, margin: '12px 0' }} />
+          <label style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 13 }}>
             <span>Start on Windows Sign-In</span>
             <input
               type="checkbox"
@@ -148,7 +239,7 @@ export default function App() {
               }}
             />
           </label>
-          <label style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
             <span>Screen Capture / OCR Permission</span>
             <input
               type="checkbox"
@@ -161,30 +252,27 @@ export default function App() {
           </label>
         </section>
 
-        {/* Center: AI Core & Validated Controls */}
-        <section className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="core-ring">
-            <strong style={{ color: palette.primary, letterSpacing: 3 }}>{paused ? 'PAUSED' : 'ONLINE'}</strong>
-            <span style={{ fontSize: 11, color: palette.secondary }}>GEMINI DEFAULT</span>
-          </div>
+        {/* Center: Arc Reactor & Validated Controls */}
+        <section className="hud-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <DesktopReactor primary={palette.primary} secondary={palette.secondary} status={paused ? 'PAUSED' : 'ONLINE • READY'} />
           <div style={{ textAlign: 'center', fontSize: 13, color: palette.secondary }}>{lastResult}</div>
 
-          <h4 style={{ margin: '8px 0 4px', color: palette.primary }}>Apps & Windows</h4>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <h4 className="panel-title" style={{ marginTop: 6 }}>Apps & Windows</h4>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {['chrome', 'youtube', 'whatsapp', 'spotify', 'explorer', 'vscode', 'notepad'].map((app) => (
               <button key={app} className="hud-btn" onClick={() => void exec('open_app', app)}>Open {app}</button>
             ))}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <button className="hud-btn" onClick={() => void exec('window_minimize', '')}>Minimize Active</button>
-            <button className="hud-btn" onClick={() => void exec('window_maximize', '')}>Maximize Active</button>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <button className="hud-btn" onClick={() => void exec('window_minimize', '')}>Minimize</button>
+            <button className="hud-btn" onClick={() => void exec('window_maximize', '')}>Maximize</button>
             <button className="hud-btn" onClick={() => void exec('media_control', 'play')}>Play / Pause</button>
             <button className="hud-btn" onClick={() => void exec('youtube_control', 'fullscreen')}>YT Fullscreen</button>
             <button className="hud-btn" onClick={() => void exec('youtube_control', 'subtitles')}>YT Subtitles</button>
             <button className="hud-btn" onClick={() => void exec('browser_tab', 'new')}>New Tab</button>
           </div>
 
-          <h4 style={{ margin: '8px 0 4px', color: palette.primary }}>Volume ({volume}%) & Brightness ({brightness}%)</h4>
+          <h4 className="panel-title" style={{ marginTop: 6 }}>Volume ({volume}%) & Brightness ({brightness}%)</h4>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input type="range" min={0} max={100} value={volume} onChange={(e) => setVolume(Number(e.target.value))} style={{ flex: 1 }} />
             <button className="hud-btn" onClick={() => void exec('set_volume', 'master', volume)}>Set Vol</button>
@@ -195,7 +283,7 @@ export default function App() {
             <button className="hud-btn" onClick={() => void exec('set_brightness', 'display', brightness)}>Set Bright</button>
           </div>
 
-          <h4 style={{ margin: '8px 0 4px', color: palette.primary }}>Power Controls (Protected)</h4>
+          <h4 className="panel-title" style={{ marginTop: 6 }}>Power Controls (Protected)</h4>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="hud-btn" onClick={() => void exec('power_lock', 'windows')}>Lock</button>
             <button className="hud-btn" onClick={() => void exec('power_sleep', 'windows')}>Sleep</button>
@@ -205,15 +293,15 @@ export default function App() {
         </section>
 
         {/* Right: DPAPI API Key Vault (No Ollama) */}
-        <section className="glass-panel">
-          <h3 style={{ color: palette.primary, marginTop: 0 }}>AI Vault (No Ollama)</h3>
-          <p style={{ fontSize: 12, color: palette.onSurfaceMuted }}>
-            Keys encrypted with Windows DPAPI via Electron safeStorage: {secretStatus.dpapiAvailable ? 'Active' : 'Unavailable'}.
+        <section className="hud-panel">
+          <h3 className="panel-title">My AI API Keys</h3>
+          <p style={{ fontSize: 12, color: palette.onSurfaceMuted, marginTop: 0 }}>
+            Encrypted with Windows DPAPI: {secretStatus.dpapiAvailable ? 'Active' : 'Unavailable'}. Default provider: Gemini.
           </p>
           {AI_PROVIDERS.map((p) => {
             const configured = p.id === 'gemini' ? secretStatus.gemini : p.id === 'openai' ? secretStatus.openai : p.id === 'claude' ? secretStatus.claude : secretStatus.custom;
             return (
-              <div key={p.id} style={{ padding: 8, marginBottom: 8, border: `1px solid ${palette.borderGlow}`, borderRadius: 8 }}>
+              <div key={p.id} style={{ padding: 8, marginBottom: 8, border: `1px solid ${palette.borderGlow}` }}>
                 <strong>{p.displayName}</strong>
                 <div style={{ fontSize: 11, color: configured ? palette.success : palette.warning }}>
                   {configured ? 'Key saved in OS Vault' : 'Not configured'}
@@ -250,9 +338,13 @@ export default function App() {
         </section>
       </main>
 
+      <footer className="desktop-dock">
+        <span>HOME</span> • <span>APPS</span> • <span>MEDIA</span> • <span>WEB</span> • <span>SYSTEM</span> • <span>AI VAULT</span>
+      </footer>
+
       {pendingPower && (
         <div className="welcome-overlay">
-          <div className="glass-panel" style={{ maxWidth: 420, textAlign: 'center' }}>
+          <div className="hud-panel" style={{ maxWidth: 420, textAlign: 'center' }}>
             <h3 style={{ color: palette.danger }}>Confirm {pendingPower === 'power_shutdown' ? 'Shutdown' : 'Restart'}</h3>
             <p>Are you sure you want to {pendingPower === 'power_shutdown' ? 'shut down' : 'restart'} this Windows 11 PC?</p>
             <div style={{ display: 'flex', justifyContent: 'center', gap: 12 }}>

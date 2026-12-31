@@ -147,6 +147,14 @@
     "/users/{userId}/preferences/{prefId}": {
       "schema": { "$ref": "UserPreferences" },
       "description": "Non-secret synchronized user preferences owned by userId."
+    },
+    "/users/{userId}/aiCredentials/{providerId}": {
+      "schema": { "type": "object", "description": "AES-256-GCM encrypted API credentials. Client read/write permanently denied; Admin SDK backend only." },
+      "description": "Server-only encrypted AI provider API keys owned by userId."
+    },
+    "/users/{userId}/aiSettings/{docId}": {
+      "schema": { "type": "object", "description": "Active provider selection and non-secret metadata. Admin SDK backend only." },
+      "description": "Server-only AI provider routing settings owned by userId."
     }
   }
 }

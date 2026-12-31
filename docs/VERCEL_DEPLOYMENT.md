@@ -24,12 +24,21 @@ Never commit real secrets to GitHub.
 - `VITE_FIREBASE_APP_ID` — Web App ID from Firebase Console
 - `VITE_FIREBASE_DATABASE_ID` — `ai-studio-android-jarvis-5e02155b-0bac-4be0-a57f-409737fef1dc`
 
-### Server-side AI Keys (used ONLY inside `/api/ai/chat`, never sent to browser)
-- `GEMINI_API_KEY` *(default provider)*
-- `OPENAI_API_KEY` *(optional)*
-- `ANTHROPIC_API_KEY` *(optional)*
-- `CUSTOM_AI_BASE_URL` *(optional `https://...` OpenAI-compatible URL)*
-- `CUSTOM_AI_API_KEY` *(optional)*
-- `CUSTOM_AI_MODEL` *(optional)*
+### One-Time Backend Vault Secrets (Required ONCE for Built-In "MY AI API KEYS")
+Personal user keys for Gemini, OpenAI, Claude, and Custom providers are saved inside **Settings → AI Providers & Settings → MY AI API KEYS** — **no Vercel redeployment or env var edits are needed per user key.**
+
+Add these two master secrets **once** in Vercel → Settings → Environment Variables:
+- `CREDENTIAL_ENCRYPTION_KEY` — 32-byte key generated once via:
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+- `FIREBASE_SERVICE_ACCOUNT_JSON` — Firebase Admin service account JSON for project `gen-lang-client-0599956093` (used strictly on the server to verify Firebase ID tokens and read/write the client-locked `/users/{uid}/aiCredentials` collection).
+- `FIREBASE_DATABASE_ID` — `ai-studio-android-jarvis-5e02155b-0bac-4be0-a57f-409737fef1dc`
+
+### Optional Admin Fallback Provider Keys (NOT required when users save their own keys)
+- `GEMINI_API_KEY` *(optional default fallback)*
+- `OPENAI_API_KEY` *(optional fallback)*
+- `ANTHROPIC_API_KEY` *(optional fallback)*
+- `CUSTOM_AI_BASE_URL` / `CUSTOM_AI_API_KEY` / `CUSTOM_AI_MODEL` *(optional fallback)*
 
 Also add your Vercel domain (`https://<your-app>.vercel.app`) to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works.

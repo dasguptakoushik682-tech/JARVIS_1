@@ -26,6 +26,7 @@ import {
 import type {
   AllowedRemoteTool,
   ChatMessageItem,
+  CommandLogItem,
   DeviceRecord,
   JarvisPreferences,
   MemoryItem,
@@ -77,6 +78,11 @@ export async function signInWithGoogle(): Promise<User | null> {
 export async function signOutJarvis(): Promise<void> {
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function getCurrentIdToken(): Promise<string | null> {
+  if (!auth?.currentUser) return null;
+  return auth.currentUser.getIdToken();
 }
 
 export function getWebDeviceId(): string {
@@ -165,6 +171,35 @@ export function subscribeRoutines(uid: string, cb: (items: RoutineItem[]) => voi
   const q = query(collection(db, 'users', uid, 'routines'), orderBy('createdAt', 'asc'));
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RoutineItem, 'id'>) })));
+  });
+}
+
+export function subscribeCommands(uid: string, cb: (items: CommandLogItem[]) => void): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'users', uid, 'commands'), orderBy('createdAt', 'desc'), limit(25));
+  return onSnapshot(q, (snap) => {
+    cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommandLogItem, 'id'>) })));
+  });
+}
+
+export async function appendCloudCommand(
+  uid: string,
+  rawCommand: string,
+  toolName: string,
+  status: string,
+  resultMessage: string
+): Promise<void> {
+  if (!db) return;
+  const cleanRaw = rawCommand.trim().slice(0, 1000) || 'command';
+  const cleanTool = toolName.trim().slice(0, 120) || 'assistant';
+  const cleanStatus = status.trim().slice(0, 60) || 'logged';
+  await addDoc(collection(db, 'users', uid, 'commands'), {
+    userId: uid,
+    rawCommand: cleanRaw,
+    toolName: cleanTool,
+    status: cleanStatus,
+    resultMessage: resultMessage.trim().slice(0, 2000),
+    createdAt: serverTimestamp(),
   });
 }
 
