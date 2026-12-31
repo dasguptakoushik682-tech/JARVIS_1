@@ -60,6 +60,63 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
       },
       "required": ["userId", "rawCommand", "toolName", "status", "resultMessage", "createdAt"]
+    },
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "Paired device metadata (Android, Windows 11, Web) without secrets.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "name": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "windows", "web"] },
+        "status": { "type": "string", "enum": ["online", "offline", "busy", "paused"] },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "paired": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "name", "platform", "status", "capabilities", "paired", "lastSeenAt", "createdAt"]
+    },
+    "RemoteCommandRequest": {
+      "title": "RemoteCommandRequest",
+      "description": "Allowlisted cross-device command request validated before target execution.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sourceDeviceId": { "type": "string" },
+        "targetDeviceId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "target": { "type": "string" },
+        "numericValue": { "type": "integer" },
+        "paramsJson": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "awaiting_confirmation", "approved", "executing", "executed", "failed", "rejected"] },
+        "requiresConfirmation": { "type": "boolean" },
+        "confirmedByTarget": { "type": "boolean" },
+        "resultMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sourceDeviceId", "targetDeviceId", "toolName", "target", "paramsJson", "status", "requiresConfirmation", "confirmedByTarget", "resultMessage", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Non-secret synchronized UI and voice preferences (API keys strictly excluded).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "assistantName": { "type": "string" },
+        "themeId": { "type": "string" },
+        "voiceLanguage": { "type": "string" },
+        "speechRate": { "type": "number" },
+        "locationName": { "type": "string" },
+        "locationLat": { "type": "number" },
+        "locationLon": { "type": "number" },
+        "defaultAiProvider": { "type": "string", "enum": ["gemini", "openai", "claude", "custom"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerName", "assistantName", "themeId", "voiceLanguage", "speechRate", "locationName", "locationLat", "locationLon", "defaultAiProvider", "updatedAt"]
     }
   },
   "firestore": {
@@ -78,6 +135,18 @@
     "/users/{userId}/commands/{commandId}": {
       "schema": { "$ref": "CommandLogItem" },
       "description": "Command execution log records owned by userId."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "DeviceRecord" },
+      "description": "Connected Android, Windows, and Web device metadata owned by userId."
+    },
+    "/users/{userId}/deviceCommands/{commandId}": {
+      "schema": { "$ref": "RemoteCommandRequest" },
+      "description": "Authenticated allowlisted remote command requests owned by userId."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "UserPreferences" },
+      "description": "Non-secret synchronized user preferences owned by userId."
     }
   }
 }

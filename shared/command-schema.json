@@ -1,0 +1,63 @@
+{
+  "version": "1.0.0",
+  "owner": "Koushik",
+  "description": "Strict allowlisted command schema shared by Android, Web (Vercel), Windows Electron, and Python windows-agent. Arbitrary shell execution is forbidden.",
+  "allowedTools": [
+    "open_app",
+    "close_app",
+    "window_minimize",
+    "window_maximize",
+    "window_restore",
+    "window_switch",
+    "set_volume",
+    "adjust_volume",
+    "mute_volume",
+    "set_brightness",
+    "media_control",
+    "youtube_control",
+    "browser_open",
+    "browser_search",
+    "browser_tab",
+    "file_search",
+    "file_open",
+    "file_copy",
+    "file_move",
+    "file_rename",
+    "file_organize",
+    "file_preview",
+    "file_delete",
+    "screen_analyze",
+    "screen_ocr",
+    "system_status",
+    "run_routine",
+    "power_lock",
+    "power_sleep",
+    "power_restart",
+    "power_shutdown"
+  ],
+  "sensitiveToolsRequiringConfirmation": [
+    "power_restart",
+    "power_shutdown",
+    "file_delete"
+  ],
+  "allowedWindowsApps": {
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "edge": "msedge",
+    "youtube": "https://www.youtube.com",
+    "whatsapp": "whatsapp:",
+    "spotify": "spotify:",
+    "explorer": "explorer",
+    "file explorer": "explorer",
+    "notepad": "notepad",
+    "calculator": "calc",
+    "vscode": "code",
+    "vs code": "code",
+    "settings": "ms-settings:"
+  },
+  "defaultLocation": {
+    "name": "Siliguri, West Bengal, India",
+    "latitude": 26.7271,
+    "longitude": 88.3953
+  }
+}

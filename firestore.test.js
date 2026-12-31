@@ -212,3 +212,150 @@ test("Owner can append immutable messages and command logs, updates are blocked"
     alice.doc(`users/${ALICE_UID}/commands/cmd_1`).update({ status: "FAILED" })
   );
 });
+
+test("Owner can manage device metadata and cross-user device access is blocked", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/devices/win_laptop_1`).set({
+      userId: ALICE_UID,
+      deviceId: "win_laptop_1",
+      name: "Koushik Windows 11",
+      platform: "windows",
+      status: "online",
+      capabilities: ["apps", "windows", "volume", "brightness", "youtube", "files", "power"],
+      paired: true,
+      lastSeenAt: past,
+      createdAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/devices/win_laptop_1`).update({
+      status: "busy",
+      lastSeenAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(bob.doc(`users/${ALICE_UID}/devices/win_laptop_1`).get());
+  await assertFails(bob.collection(`users/${ALICE_UID}/devices`).get());
+});
+
+test("Remote deviceCommands enforce strict tool allowlist and sensitive confirmation", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Valid allowlisted command
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/deviceCommands/rc_1`).set({
+      userId: ALICE_UID,
+      sourceDeviceId: "web_browser_1",
+      targetDeviceId: "win_laptop_1",
+      toolName: "set_volume",
+      target: "master",
+      numericValue: 60,
+      paramsJson: "{}",
+      status: "pending",
+      requiresConfirmation: false,
+      confirmedByTarget: false,
+      resultMessage: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Arbitrary shell tool must be rejected
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/deviceCommands/rc_shell`).set({
+      userId: ALICE_UID,
+      sourceDeviceId: "web_browser_1",
+      targetDeviceId: "win_laptop_1",
+      toolName: "exec_shell",
+      target: "rm -rf /",
+      paramsJson: "{}",
+      status: "pending",
+      requiresConfirmation: false,
+      confirmedByTarget: false,
+      resultMessage: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Shutdown without requiresConfirmation must be rejected
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/deviceCommands/rc_shutdown_bad`).set({
+      userId: ALICE_UID,
+      sourceDeviceId: "web_browser_1",
+      targetDeviceId: "win_laptop_1",
+      toolName: "power_shutdown",
+      target: "windows",
+      paramsJson: "{}",
+      status: "pending",
+      requiresConfirmation: false,
+      confirmedByTarget: false,
+      resultMessage: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Shutdown with requiresConfirmation = true is allowed as awaiting_confirmation
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/deviceCommands/rc_shutdown_ok`).set({
+      userId: ALICE_UID,
+      sourceDeviceId: "web_browser_1",
+      targetDeviceId: "win_laptop_1",
+      toolName: "power_shutdown",
+      target: "windows",
+      paramsJson: "{}",
+      status: "awaiting_confirmation",
+      requiresConfirmation: true,
+      confirmedByTarget: false,
+      resultMessage: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+test("Preferences reject private API key fields", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/preferences/main`).set({
+      userId: ALICE_UID,
+      ownerName: "Koushik",
+      assistantName: "JARVIS",
+      themeId: "stark_blue",
+      voiceLanguage: "auto",
+      speechRate: 1.0,
+      locationName: "Siliguri, West Bengal, India",
+      locationLat: 26.7271,
+      locationLon: 88.3953,
+      defaultAiProvider: "gemini",
+      updatedAt: past,
+    })
+  );
+
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/preferences/main`).set({
+      userId: ALICE_UID,
+      ownerName: "Koushik",
+      assistantName: "JARVIS",
+      themeId: "stark_blue",
+      voiceLanguage: "auto",
+      speechRate: 1.0,
+      locationName: "Siliguri, West Bengal, India",
+      locationLat: 26.7271,
+      locationLon: 88.3953,
+      defaultAiProvider: "gemini",
+      apiKey: "should-never-be-stored-here",
+      updatedAt: past,
+    })
+  );
+});
+

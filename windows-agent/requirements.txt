@@ -1,0 +1,25 @@
+# JARVIS Windows 11 Automation Agent dependencies
+# Core local API server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+python-dotenv>=1.0.1
+
+# Windows 11 native automation (install on Windows 11)
+psutil>=6.1.0
+pycaw>=20240210; sys_platform == "win32"
+comtypes>=1.4.8; sys_platform == "win32"
+pywin32>=308; sys_platform == "win32"
+screen-brightness-control>=0.23.0; sys_platform == "win32"
+pygetwindow>=0.0.9; sys_platform == "win32"
+pyautogui>=0.9.54; sys_platform == "win32"
+
+# Browser / YouTube automation
+playwright>=1.49.0
+
+# Optional screen understanding & OCR (requires explicit user permission)
+mss>=9.0.2
+pytesseract>=0.3.13
+Pillow>=11.0.0
+
+# NOTE: Ollama is strictly NOT used or required.

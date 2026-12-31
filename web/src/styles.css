@@ -1,0 +1,337 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+  font-family: 'Segoe UI', Inter, system-ui, -apple-system, sans-serif;
+}
+
+.jarvis-app {
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  background-image:
+    radial-gradient(circle at 20% 10%, rgba(0, 212, 255, 0.12), transparent 36%),
+    radial-gradient(circle at 80% 80%, rgba(47, 125, 255, 0.1), transparent 40%);
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  background: rgba(7, 20, 41, 0.86);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-title {
+  letter-spacing: 0.24em;
+  font-size: 18px;
+  color: var(--primary);
+  margin: 0;
+}
+
+.pill {
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--secondary);
+  background: rgba(0, 212, 255, 0.08);
+  white-space: nowrap;
+}
+
+.pill.ok {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.pill.warn {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.pill.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.nav-strip {
+  display: flex;
+  gap: 8px;
+  padding: 10px 20px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: rgba(3, 10, 24, 0.6);
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+  transition: 160ms ease;
+}
+
+.tab-btn:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.tab-btn.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: rgba(0, 212, 255, 0.12);
+}
+
+.content {
+  width: 100%;
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 20px;
+  flex: 1;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 18px;
+}
+
+@media (max-width: 900px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.glass {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+}
+
+.hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(0, 212, 255, 0.12);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  transition: 150ms ease;
+}
+
+.hud-btn:hover:not(:disabled) {
+  background: rgba(0, 212, 255, 0.24);
+  border-color: var(--primary);
+}
+
+.hud-btn.primary {
+  background: var(--primary);
+  color: #030a18;
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.hud-btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: rgba(255, 77, 106, 0.1);
+}
+
+.hud-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hud-input,
+.hud-select {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(3, 10, 24, 0.8);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.chat-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 14px;
+}
+
+.bubble {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(11, 30, 59, 0.72);
+  max-width: 88%;
+  white-space: pre-wrap;
+  line-height: 1.45;
+  font-size: 14px;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  border-color: var(--primary);
+  background: rgba(0, 212, 255, 0.14);
+}
+
+.bubble.assistant {
+  align-self: flex-start;
+}
+
+.bubble-meta {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* AI Core Animations */
+.ai-core-btn {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ai-core-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.ai-core-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.ai-core-label strong {
+  letter-spacing: 0.28em;
+  font-size: 15px;
+}
+
+.ai-core-label span {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+
+.core-spin {
+  transform-origin: 120px 120px;
+  animation: jarvisSpin 16s linear infinite;
+}
+
+.core-spin-reverse {
+  transform-origin: 120px 120px;
+  animation: jarvisSpinReverse 10s linear infinite;
+}
+
+.core-pulse {
+  transform-origin: 120px 120px;
+  animation: jarvisPulse 3s ease-in-out infinite;
+}
+
+.core-pulse-fast {
+  transform-origin: 120px 120px;
+  animation: jarvisPulse 1s ease-in-out infinite;
+}
+
+@keyframes jarvisSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes jarvisSpinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes jarvisPulse {
+  0%, 100% { transform: scale(1); opacity: 0.8; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.welcome-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}

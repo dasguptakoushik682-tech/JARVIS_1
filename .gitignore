@@ -18,3 +18,14 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+web/node_modules/
+web/dist/
+web/.env.local
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+windows-agent/.venv/
+windows-agent/__pycache__/
+windows-agent/.env
+

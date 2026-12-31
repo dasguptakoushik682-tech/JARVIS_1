@@ -1,0 +1,115 @@
+:root {
+  color-scheme: dark;
+  --bg: #030a18;
+  --surface: #071429;
+  --primary: #00d4ff;
+  --secondary: #38f6ff;
+  --text: #e6f4ff;
+  --muted: #89a8c7;
+  --border: rgba(0, 212, 255, 0.35);
+  --danger: #ff4d6a;
+  --success: #00e699;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Segoe UI', system-ui, sans-serif;
+}
+
+.hud-shell {
+  display: grid;
+  grid-template-rows: 60px 1fr;
+  height: 100vh;
+}
+
+.hud-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: rgba(7, 20, 41, 0.9);
+  border-bottom: 1px solid var(--border);
+}
+
+.hud-grid {
+  display: grid;
+  grid-template-columns: 280px 1fr 300px;
+  gap: 16px;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.glass-panel {
+  background: rgba(7, 20, 41, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.core-ring {
+  width: 210px;
+  height: 210px;
+  border-radius: 50%;
+  border: 3px solid var(--primary);
+  box-shadow: 0 0 36px rgba(0, 212, 255, 0.45), inset 0 0 28px rgba(0, 212, 255, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  animation: pulse 3s ease-in-out infinite;
+  margin: 16px auto;
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+
+.hud-btn {
+  background: rgba(0, 212, 255, 0.12);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.hud-btn:hover {
+  background: rgba(0, 212, 255, 0.24);
+}
+
+.hud-btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.hud-input {
+  width: 100%;
+  padding: 9px 12px;
+  background: rgba(3, 10, 24, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+}
+
+.welcome-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 10, 24, 0.96);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}

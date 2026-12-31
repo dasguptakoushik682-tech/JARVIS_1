@@ -26,6 +26,42 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isAllowedRemoteTool(tool) {
+      return tool in [
+        'open_app',
+        'close_app',
+        'window_minimize',
+        'window_maximize',
+        'window_restore',
+        'window_switch',
+        'set_volume',
+        'adjust_volume',
+        'mute_volume',
+        'set_brightness',
+        'media_control',
+        'youtube_control',
+        'browser_open',
+        'browser_search',
+        'browser_tab',
+        'file_search',
+        'file_open',
+        'file_copy',
+        'file_move',
+        'file_rename',
+        'file_organize',
+        'file_preview',
+        'file_delete',
+        'screen_analyze',
+        'screen_ocr',
+        'system_status',
+        'run_routine',
+        'power_lock',
+        'power_sleep',
+        'power_restart',
+        'power_shutdown'
+      ];
+    }
+
     function isValidMemory(data, userId) {
       return data.userId == userId &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
@@ -65,6 +101,48 @@ service cloud.firestore {
         data.status is string && data.status.size() >= 1 && data.status.size() <= 60 &&
         data.resultMessage is string && data.resultMessage.size() <= 2000 &&
         data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidDevice(data, userId) {
+      return data.userId == userId &&
+        data.deviceId is string && isValidId(data.deviceId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.platform in ['android', 'windows', 'web'] &&
+        data.status in ['online', 'offline', 'busy', 'paused'] &&
+        data.capabilities is list && data.capabilities.size() <= 20 &&
+        data.paired is bool &&
+        data.lastSeenAt is timestamp && data.lastSeenAt <= request.time &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidRemoteCommand(data, userId) {
+      return data.userId == userId &&
+        data.sourceDeviceId is string && isValidId(data.sourceDeviceId) &&
+        data.targetDeviceId is string && isValidId(data.targetDeviceId) &&
+        isAllowedRemoteTool(data.toolName) &&
+        data.target is string && data.target.size() <= 500 &&
+        (!('numericValue' in data) || (data.numericValue is int && data.numericValue >= -100 && data.numericValue <= 100)) &&
+        data.paramsJson is string && data.paramsJson.size() <= 2000 &&
+        data.status in ['pending', 'awaiting_confirmation', 'approved', 'executing', 'executed', 'failed', 'rejected'] &&
+        data.requiresConfirmation is bool &&
+        data.confirmedByTarget is bool &&
+        data.resultMessage is string && data.resultMessage.size() <= 2000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId == userId &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60 &&
+        data.assistantName is string && data.assistantName.size() >= 1 && data.assistantName.size() <= 40 &&
+        data.themeId in ['stark_blue', 'iron_red', 'matrix_green', 'cyberpunk_purple', 'minimal_white', 'dark_black', 'custom'] &&
+        data.voiceLanguage in ['auto', 'en-IN', 'hi-IN', 'bn-IN'] &&
+        data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 2.0 &&
+        data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 120 &&
+        data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90 &&
+        data.locationLon is number && data.locationLon >= -180 && data.locationLon <= 180 &&
+        data.defaultAiProvider in ['gemini', 'openai', 'claude', 'custom'] &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     match /users/{userId} {
@@ -118,6 +196,56 @@ service cloud.firestore {
           isValidCommand(incoming(), userId);
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+
+      // Cross-device metadata (never stores secrets or API keys)
+      match /devices/{deviceId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow create: if isOwner(userId) && isValidId(deviceId) &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'name', 'platform', 'status', 'capabilities', 'paired', 'lastSeenAt', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'name', 'platform', 'status', 'capabilities', 'paired', 'lastSeenAt', 'createdAt']) &&
+          isValidDevice(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(deviceId) &&
+          isValidDevice(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'capabilities', 'paired', 'lastSeenAt']);
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // Validated remote command queue (no arbitrary shell commands allowed)
+      match /deviceCommands/{commandId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(commandId);
+        allow create: if isOwner(userId) && isValidId(commandId) &&
+          incoming().keys().hasAll(['userId', 'sourceDeviceId', 'targetDeviceId', 'toolName', 'target', 'paramsJson', 'status', 'requiresConfirmation', 'confirmedByTarget', 'resultMessage', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'sourceDeviceId', 'targetDeviceId', 'toolName', 'target', 'numericValue', 'paramsJson', 'status', 'requiresConfirmation', 'confirmedByTarget', 'resultMessage', 'createdAt', 'updatedAt']) &&
+          incoming().status in ['pending', 'awaiting_confirmation'] &&
+          incoming().confirmedByTarget == false &&
+          (!(incoming().toolName in ['power_restart', 'power_shutdown', 'file_delete']) || incoming().requiresConfirmation == true) &&
+          isValidRemoteCommand(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(commandId) &&
+          isValidRemoteCommand(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().sourceDeviceId == existing().sourceDeviceId &&
+          incoming().targetDeviceId == existing().targetDeviceId &&
+          incoming().toolName == existing().toolName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'confirmedByTarget', 'resultMessage', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+
+      // Synced non-secret UI preferences (API keys strictly forbidden by hasOnly)
+      match /preferences/{prefId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(prefId);
+        allow create, update: if isOwner(userId) && isValidId(prefId) &&
+          incoming().keys().hasAll(['userId', 'ownerName', 'assistantName', 'themeId', 'voiceLanguage', 'speechRate', 'locationName', 'locationLat', 'locationLon', 'defaultAiProvider', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'ownerName', 'assistantName', 'themeId', 'voiceLanguage', 'speechRate', 'locationName', 'locationLat', 'locationLon', 'defaultAiProvider', 'updatedAt', 'welcomeAnimationEnabled', 'voiceGreetingEnabled', 'dailyBriefingEnabled', 'reducedAnimations', 'memoryEnabled', 'customPrimaryHex', 'customSecondaryHex', 'customAccentHex', 'customBgHex', 'fallbackAiProvider']) &&
+          isValidPreferences(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(prefId);
       }
     }
   }
