@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "A user-owned personal memory note or preference synced for JARVIS.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "category": { "type": "string", "description": "Memory category such as profile, preference, app, website, or note" },
+        "memoryKey": { "type": "string", "description": "Short memory title or key" },
+        "memoryValue": { "type": "string", "description": "Memory content text" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "category", "memoryKey", "memoryValue", "createdAt", "updatedAt"]
+    },
+    "RoutineItem": {
+      "title": "RoutineItem",
+      "description": "A user-owned custom automation routine synced for JARVIS.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "name": { "type": "string", "description": "Routine display name" },
+        "voiceTrigger": { "type": "string", "description": "Phrase that activates the routine" },
+        "description": { "type": "string", "description": "Routine summary" },
+        "targetVolumePercent": { "type": "integer", "description": "Optional target volume 0..100" },
+        "targetBrightnessPercent": { "type": "integer", "description": "Optional target brightness 5..100" },
+        "launchUrl": { "type": "string", "description": "Optional safe HTTPS launch URL" },
+        "launchPackage": { "type": "string", "description": "Optional Android package name" },
+        "enabled": { "type": "boolean", "description": "Whether routine is active" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "voiceTrigger", "description", "launchUrl", "launchPackage", "enabled", "createdAt", "updatedAt"]
+    },
+    "ChatMessageItem": {
+      "title": "ChatMessageItem",
+      "description": "A conversation message persisted under the signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string", "description": "Message text content" },
+        "providerLabel": { "type": "string", "description": "Active AI provider or action tag" },
+        "statusTag": { "type": "string", "description": "Execution status badge" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "role", "content", "providerLabel", "statusTag", "createdAt"]
+    },
+    "CommandLogItem": {
+      "title": "CommandLogItem",
+      "description": "A verified automation execution log entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "rawCommand": { "type": "string", "description": "User command text" },
+        "toolName": { "type": "string", "description": "Tool identifier" },
+        "status": { "type": "string", "description": "Execution status enum name" },
+        "resultMessage": { "type": "string", "description": "Actual verified outcome" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "rawCommand", "toolName", "status", "resultMessage", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "MemoryItem" },
+      "description": "Personal memory records owned by userId."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "RoutineItem" },
+      "description": "Custom JARVIS automation routines owned by userId."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessageItem" },
+      "description": "Conversation history messages owned by userId."
+    },
+    "/users/{userId}/commands/{commandId}": {
+      "schema": { "$ref": "CommandLogItem" },
+      "description": "Command execution log records owned by userId."
+    }
+  }
+}

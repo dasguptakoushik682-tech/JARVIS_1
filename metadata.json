@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS",
+  "description": "Futuristic multilingual personal AI assistant with Google Gemini default AI, optional multi-provider APIs, voice interaction, live weather and markets, local memory, routines, and real Android device controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

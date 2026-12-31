@@ -1,0 +1,124 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMemory(data, userId) {
+      return data.userId == userId &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.memoryKey is string && data.memoryKey.size() >= 1 && data.memoryKey.size() <= 120 &&
+        data.memoryValue is string && data.memoryValue.size() >= 1 && data.memoryValue.size() <= 2000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoutine(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.voiceTrigger is string && data.voiceTrigger.size() >= 1 && data.voiceTrigger.size() <= 120 &&
+        data.description is string && data.description.size() <= 500 &&
+        (!('targetVolumePercent' in data) || (data.targetVolumePercent is int && data.targetVolumePercent >= 0 && data.targetVolumePercent <= 100)) &&
+        (!('targetBrightnessPercent' in data) || (data.targetBrightnessPercent is int && data.targetBrightnessPercent >= 5 && data.targetBrightnessPercent <= 100)) &&
+        data.launchUrl is string && data.launchUrl.size() <= 500 &&
+        data.launchPackage is string && data.launchPackage.size() <= 200 &&
+        data.enabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data, userId) {
+      return data.userId == userId &&
+        data.role in ['user', 'assistant', 'system'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 12000 &&
+        data.providerLabel is string && data.providerLabel.size() <= 120 &&
+        data.statusTag is string && data.statusTag.size() <= 60 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCommand(data, userId) {
+      return data.userId == userId &&
+        data.rawCommand is string && data.rawCommand.size() >= 1 && data.rawCommand.size() <= 1000 &&
+        data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 120 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 60 &&
+        data.resultMessage is string && data.resultMessage.size() <= 2000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /memories/{memoryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow create: if isOwner(userId) && isValidId(memoryId) &&
+          incoming().keys().hasAll(['userId', 'category', 'memoryKey', 'memoryValue', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'category', 'memoryKey', 'memoryValue', 'createdAt', 'updatedAt']) &&
+          isValidMemory(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(memoryId) &&
+          isValidMemory(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'memoryKey', 'memoryValue', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /routines/{routineId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(routineId);
+        allow create: if isOwner(userId) && isValidId(routineId) &&
+          incoming().keys().hasAll(['userId', 'name', 'voiceTrigger', 'description', 'launchUrl', 'launchPackage', 'enabled', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'voiceTrigger', 'description', 'targetVolumePercent', 'targetBrightnessPercent', 'launchUrl', 'launchPackage', 'enabled', 'createdAt', 'updatedAt']) &&
+          isValidRoutine(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(routineId) &&
+          isValidRoutine(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'voiceTrigger', 'description', 'targetVolumePercent', 'targetBrightnessPercent', 'launchUrl', 'launchPackage', 'enabled', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(routineId);
+      }
+
+      match /messages/{messageId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow create: if isOwner(userId) && isValidId(messageId) &&
+          incoming().keys().hasAll(['userId', 'role', 'content', 'providerLabel', 'statusTag', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'role', 'content', 'providerLabel', 'statusTag', 'createdAt']) &&
+          isValidMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /commands/{commandId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(commandId);
+        allow create: if isOwner(userId) && isValidId(commandId) &&
+          incoming().keys().hasAll(['userId', 'rawCommand', 'toolName', 'status', 'resultMessage', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'rawCommand', 'toolName', 'status', 'resultMessage', 'createdAt']) &&
+          isValidCommand(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+    }
+  }
+}

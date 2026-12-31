@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="owner_default_name">Koushik</string>
+    <string name="default_city">Siliguri, West Bengal, India</string>
+    <string name="command_placeholder">Ask JARVIS or speak a command…</string>
+    <string name="mic_permission_needed">Microphone permission is needed for voice commands.</string>
+    <string name="brightness_permission_needed">Allow Modify System Settings to control global screen brightness. In-app brightness still works immediately.</string>
+    <string name="ai_offline_notice">Cloud AI is unavailable while offline. Local device controls remain active.</string>
+    <string name="confirm_action_title">Confirmation Required</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_send">Send</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+    <string name="cd_ai_core">JARVIS animated AI core</string>
+    <string name="cd_mic_toggle">Toggle microphone mute</string>
+    <string name="cd_speaker_toggle">Toggle speaker mute</string>
+    <string name="cd_pause_toggle">Toggle emergency pause</string>
+    <string name="cd_voice_input">Start voice input</string>
+    <string name="cd_vision_picker">Analyze image or screenshot with AI</string>
+    <string name="cd_send_command">Send command</string>
+</resources>
