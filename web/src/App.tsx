@@ -55,7 +55,13 @@ import {
   type VoiceLanguage,
   type WeatherSnapshot,
 } from './shared/types';
-import { buildTimeGreeting, detectTextLanguage, parseMultilingualIntent } from './shared/intentParser';
+import {
+  buildCapabilityAnswer,
+  buildTimeGreeting,
+  detectExplicitLanguageRequest,
+  detectTextLanguage,
+  parseMultilingualIntent,
+} from './shared/intentParser';
 import { THEME_OPTIONS, resolveJarvisPalette } from './shared/themes';
 import { AiCore } from './components/AiCore';
 import { ApiKeyManager } from './components/ApiKeyManager';
@@ -93,6 +99,7 @@ import {
 } from './services/firebase';
 import { fetchMarkets, fetchWeather } from './services/weatherMarket';
 import {
+  hasVoiceForLanguage,
   isMediaRecorderSupported,
   isSpeechRecognitionSupported,
   listMicrophones,
@@ -153,6 +160,7 @@ export default function App() {
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [mics, setMics] = useState<MicDevice[]>([]);
   const [voiceWarning, setVoiceWarning] = useState('');
+  const [lastTranscript, setLastTranscript] = useState('');
   const [mediaContextActive, setMediaContextActive] = useState(false);
 
   const [listening, setListening] = useState(false);
@@ -163,6 +171,7 @@ export default function App() {
   } | null>(null);
   const isSpeakingRef = useRef(false);
   const greetedRef = useRef(false);
+  const seenRemoteStatusRef = useRef<Map<string, string>>(new Map());
 
   const [prompt, setPrompt] = useState('');
   const [localMessages, setLocalMessages] = useState<ChatMessageItem[]>([]);
@@ -333,6 +342,25 @@ export default function App() {
     [user]
   );
 
+  // Sync real Windows/Android companion execution outcomes back into Recent Commands honestly!
+  useEffect(() => {
+    for (const c of remoteCommands) {
+      const prev = seenRemoteStatusRef.current.get(c.id);
+      if (prev === c.status) continue;
+      seenRemoteStatusRef.current.set(c.id, c.status);
+      if (!prev) continue;
+      if (c.status === 'executed') {
+        logCommand(`${c.toolName} ${c.target}`.trim(), c.toolName, 'ACTION EXECUTED', c.resultMessage || 'Confirmed by Windows agent.');
+      } else if (c.status === 'failed') {
+        logCommand(`${c.toolName} ${c.target}`.trim(), c.toolName, 'FAILED', c.resultMessage || 'Execution failed on companion.');
+      } else if (c.status === 'rejected') {
+        logCommand(`${c.toolName} ${c.target}`.trim(), c.toolName, 'CANCELLED', c.resultMessage || 'Rejected or cancelled.');
+      } else if (c.status === 'awaiting_confirmation') {
+        logCommand(`${c.toolName} ${c.target}`.trim(), c.toolName, 'PERMISSION REQUIRED', c.resultMessage || 'Confirm on Windows PC.');
+      }
+    }
+  }, [remoteCommands, logCommand]);
+
   // Centralized multilingual TTS with self-echo guard & honest missing-voice warning
   const speakText = useCallback(
     (text: string, overrideLang?: 'en-IN' | 'hi-IN' | 'bn-IN', force = false) => {
@@ -410,27 +438,39 @@ export default function App() {
     }
   }
 
-  async function dispatchRemote(toolName: AllowedRemoteTool, target: string, numericValue?: number): Promise<string> {
+  async function dispatchRemote(
+    toolName: AllowedRemoteTool,
+    target: string,
+    numericValue?: number
+  ): Promise<{ message: string; statusLabel: string; executed: boolean }> {
     if (!user) {
-      const msg = 'Sign in with Google to queue authenticated commands for your Windows 11 companion.';
+      const msg = 'Windows companion not connected. Please sign in and pair your laptop.';
       setRemoteStatus(msg);
-      logCommand(`${toolName} ${target}`.trim(), toolName, 'blocked', msg);
-      return msg;
+      logCommand(`${toolName} ${target}`.trim(), toolName, 'AGENT DISCONNECTED', msg);
+      return { message: msg, statusLabel: 'AGENT DISCONNECTED', executed: false };
     }
-    if (!selectedDeviceId) {
-      const msg = 'No paired Windows 11 PC selected yet. Launch JARVIS Desktop on Windows and sign in to enable PC automation.';
+    const targetDevice = devices.find((d) => d.deviceId === selectedDeviceId && d.platform === 'windows' && d.paired);
+    if (!selectedDeviceId || !targetDevice) {
+      const msg = 'Windows companion not connected. Please pair your laptop.';
       setRemoteStatus(msg);
-      logCommand(`${toolName} ${target}`.trim(), toolName, 'unpaired', msg);
-      return msg;
+      logCommand(`${toolName} ${target}`.trim(), toolName, 'AGENT DISCONNECTED', msg);
+      return { message: msg, statusLabel: 'AGENT DISCONNECTED', executed: false };
+    }
+    if (targetDevice.status !== 'online') {
+      const msg = `Windows companion (${targetDevice.name}) is offline. Please start the Windows agent and try again.`;
+      setRemoteStatus(msg);
+      logCommand(`${toolName} ${target}`.trim(), toolName, 'AGENT DISCONNECTED', msg);
+      return { message: msg, statusLabel: 'AGENT DISCONNECTED', executed: false };
     }
     const sensitive = SENSITIVE_TOOLS.has(toolName);
     await sendRemoteCommandRequest(user.uid, selectedDeviceId, toolName, target, numericValue);
+    const statusLabel = sensitive ? 'PERMISSION REQUIRED' : 'PENDING AGENT';
     const msg = sensitive
-      ? `Queued '${toolName}' — confirm on your Windows 11 PC before execution.`
-      : `Queued '${toolName}' on ${selectedDeviceId}.`;
+      ? `Permission required: confirm '${toolName}' on your Windows 11 PC before execution.`
+      : `Sent '${toolName}' to ${targetDevice.name}. Waiting for execution confirmation from the Windows agent.`;
     setRemoteStatus(msg);
-    logCommand(`${toolName} ${target}`.trim(), toolName, sensitive ? 'confirm' : 'queued', msg);
-    return msg;
+    logCommand(`${toolName} ${target}`.trim(), toolName, statusLabel, msg);
+    return { message: msg, statusLabel, executed: false };
   }
 
   function speakBriefing() {
@@ -462,9 +502,65 @@ export default function App() {
     speakText(text, speakLang);
   }
 
+  async function routeExecutableTool(
+    rawCommand: string,
+    toolName: AllowedRemoteTool,
+    target: string,
+    numericValue?: number
+  ) {
+    if (toolName === 'youtube_control') {
+      setMediaContextActive(true);
+      if (target === 'open') {
+        window.open('https://www.youtube.com', '_blank', 'noopener,noreferrer');
+        logCommand(rawCommand, 'youtube_control', 'ACTION EXECUTED', 'Opened YouTube in a new browser tab.');
+        await appendAssistantNote('Opened YouTube in a new browser tab.', 'YOUTUBE', 'ACTION EXECUTED');
+        return;
+      }
+      if (target.startsWith('search:')) {
+        const q = target.slice(7);
+        window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
+        logCommand(rawCommand, 'youtube_control', 'ACTION EXECUTED', `Opened YouTube search for "${q}".`);
+        await appendAssistantNote(`Opened YouTube search for "${q}".`, 'YOUTUBE', 'ACTION EXECUTED');
+        return;
+      }
+      const res = await dispatchRemote('youtube_control', target, numericValue);
+      await appendAssistantNote(res.message, 'YOUTUBE', res.statusLabel);
+      return;
+    }
+
+    if (toolName === 'browser_open') {
+      if (!/^https?:\/\//i.test(target)) {
+        logCommand(rawCommand, 'browser_open', 'FAILED', 'Only http/https URLs are allowed.');
+        await appendAssistantNote('Only http:// or https:// links can be opened.', 'BROWSER', 'FAILED');
+        return;
+      }
+      window.open(target, '_blank', 'noopener,noreferrer');
+      logCommand(rawCommand, 'browser_open', 'ACTION EXECUTED', target);
+      await appendAssistantNote(`Opened ${target}.`, 'BROWSER', 'ACTION EXECUTED');
+      return;
+    }
+
+    if (toolName === 'browser_search') {
+      window.open(`https://www.google.com/search?q=${encodeURIComponent(target)}`, '_blank', 'noopener,noreferrer');
+      logCommand(rawCommand, 'browser_search', 'ACTION EXECUTED', target);
+      await appendAssistantNote(`Searching the web for "${target}".`, 'BROWSER', 'ACTION EXECUTED');
+      return;
+    }
+
+    setCoreState('executing');
+    const res = await dispatchRemote(toolName, target, numericValue);
+    await appendAssistantNote(res.message, 'AUTOMATION', res.statusLabel);
+    setCoreState(res.statusLabel === 'AGENT DISCONNECTED' ? 'offline' : 'idle');
+    setTimeout(() => setCoreState(paused ? 'muted' : 'idle'), 1400);
+  }
+
   async function sendChat(text: string) {
     const clean = text.trim();
-    if (!clean || paused) return;
+    if (!clean) return;
+    if (paused) {
+      logCommand(clean, 'system', 'CANCELLED', 'Assistant is paused.');
+      return;
+    }
     setPrompt('');
 
     const userMsg: ChatMessageItem = {
@@ -481,9 +577,19 @@ export default function App() {
       setLocalMessages((prev) => [...prev, userMsg]);
     }
 
-    // Step 1: Check structured multilingual command intents first (EN / HI / BN)
+    const explicitLang = detectExplicitLanguageRequest(clean);
+    const detectedLang = explicitLang || (prefs.voiceLanguage === 'auto' ? detectTextLanguage(clean) : prefs.voiceLanguage);
+
+    // Step 1: Check fast deterministic multilingual command intents & capability questions first
     const intent = parseMultilingualIntent(clean, mediaContextActive);
     if (intent) {
+      if (intent.toolName === 'capability_query') {
+        const answer = buildCapabilityAnswer(intent.target, windowsOnline, detectedLang);
+        await appendAssistantNote(answer, 'CAPABILITY CHECK', 'AI ANSWERED', detectedLang);
+        logCommand(clean, `capability:${intent.target}`, 'AI ANSWERED', windowsOnline ? 'Companion online' : 'Companion disconnected');
+        return;
+      }
+
       if (intent.toolName === 'switch_language' && intent.languageHint) {
         updatePref('voiceLanguage', intent.languageHint);
         const ack =
@@ -492,8 +598,8 @@ export default function App() {
             : intent.languageHint === 'hi-IN'
               ? 'ज़रूर, अब मैं आपसे हिंदी में बात करूँगा। बताइए, मैं आपकी क्या मदद कर सकता हूँ?'
               : 'Sure, I will respond in English now. How can I help you?';
-        await appendAssistantNote(ack, 'LANGUAGE', 'UPDATED', intent.languageHint === 'auto' ? 'en-IN' : intent.languageHint);
-        logCommand(clean, 'switch_language', 'ok', `Switched to ${intent.languageHint}`);
+        await appendAssistantNote(ack, 'LANGUAGE', 'ACTION EXECUTED', intent.languageHint === 'auto' ? 'en-IN' : intent.languageHint);
+        logCommand(clean, 'switch_language', 'ACTION EXECUTED', `Switched to ${intent.languageHint}`);
         return;
       }
 
@@ -502,57 +608,14 @@ export default function App() {
         return;
       }
 
-      if (intent.toolName === 'youtube_control') {
-        setMediaContextActive(true);
-        if (intent.target === 'open') {
-          window.open('https://www.youtube.com', '_blank', 'noopener,noreferrer');
-          const msg = selectedDeviceId
-            ? await dispatchRemote('youtube_control', 'open')
-            : 'Opened YouTube in a new browser tab.';
-          await appendAssistantNote(msg, 'YOUTUBE', 'OPENED');
-          return;
-        }
-        if (intent.target.startsWith('search:')) {
-          const q = intent.target.slice(7);
-          window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
-          const msg = selectedDeviceId
-            ? await dispatchRemote('youtube_control', intent.target)
-            : `Opened YouTube search for "${q}".`;
-          await appendAssistantNote(msg, 'YOUTUBE', 'SEARCHED');
-          return;
-        }
-        const msg = await dispatchRemote('youtube_control', intent.target);
-        await appendAssistantNote(msg, 'YOUTUBE', selectedDeviceId ? 'QUEUED' : 'COMPANION NEEDED');
-        return;
-      }
-
-      if (intent.toolName === 'browser_open') {
-        window.open(intent.target, '_blank', 'noopener,noreferrer');
-        logCommand(clean, 'browser_open', 'opened', intent.target);
-        await appendAssistantNote(`Opened ${intent.target}.`, 'BROWSER', 'OPENED');
-        return;
-      }
-
-      if (intent.toolName === 'browser_search') {
-        window.open(`https://www.google.com/search?q=${encodeURIComponent(intent.target)}`, '_blank', 'noopener,noreferrer');
-        logCommand(clean, 'browser_search', 'opened', intent.target);
-        await appendAssistantNote(`Searching the web for "${intent.target}".`, 'BROWSER', 'SEARCHED');
-        return;
-      }
-
       if (intent.toolName !== 'greeting' && intent.toolName !== 'switch_language') {
-        setCoreState('executing');
-        const msg = await dispatchRemote(intent.toolName, intent.target, intent.numericValue);
-        await appendAssistantNote(msg, 'AUTOMATION', selectedDeviceId ? 'QUEUED' : 'PC OFFLINE');
-        setCoreState(selectedDeviceId ? 'success' : 'idle');
-        setTimeout(() => setCoreState(paused ? 'muted' : 'idle'), 1200);
+        await routeExecutableTool(clean, intent.toolName, intent.target, intent.numericValue);
         return;
       }
     }
 
-    // Step 2: Normal conversation → ALWAYS route to server's saved ACTIVE provider (never hardcode Gemini!)
+    // Step 2: Free-form conversation or complex natural-language command → active provider (Groq/etc.)
     setCoreState('thinking');
-    const detectedLang = prefs.voiceLanguage === 'auto' ? detectTextLanguage(clean) : prefs.voiceLanguage;
     try {
       const idToken = user ? await getCurrentIdToken() : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -561,9 +624,10 @@ export default function App() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          // Intentionally omit `provider` & `model` so the server ALWAYS uses the user's active saved provider (e.g. Groq) + auto-selected model!
+          // Never force Gemini or model ID — server ALWAYS routes to the active saved provider!
           ownerName: prefs.ownerName,
           language: detectedLang,
+          windowsConnected: windowsOnline,
           memorySummary: memories.slice(0, 12).map((m) => `- ${m.memoryKey}: ${m.memoryValue}`).join('\n'),
           messages: [...messages.slice(-10), userMsg].map((m) => ({ role: m.role, content: m.content })),
         }),
@@ -573,18 +637,33 @@ export default function App() {
         error?: string;
         provider?: AiProviderId;
         keySource?: string;
+        intentType?: 'conversation' | 'tool_call';
+        toolCall?: { toolName: AllowedRemoteTool; target: string; numericValue?: number; reply?: string } | null;
       };
-      const replyText = res.ok
-        ? data.text || 'Empty response.'
-        : data.error || 'AI request failed. Check your active provider under Settings → MY AI API KEYS.';
+
       if (res.ok && data.provider) {
         setVaultActiveProvider(data.provider);
       }
-      const sourceTag = data.keySource === 'user_vault' ? 'VAULT' : 'FALLBACK';
+
+      // If Groq/active AI classified a natural-language command as an executable tool, route it safely!
+      if (res.ok && data.intentType === 'tool_call' && data.toolCall) {
+        await routeExecutableTool(
+          clean,
+          data.toolCall.toolName,
+          data.toolCall.target || '',
+          data.toolCall.numericValue
+        );
+        return;
+      }
+
+      const replyText = res.ok
+        ? data.text || 'Empty response.'
+        : data.error || 'AI request failed. Check your active provider under Settings → MY AI API KEYS.';
+      const sourceTag = data.keySource === 'user_vault' ? 'VAULT' : 'SERVER';
       const label = res.ok
         ? `${(data.provider || 'AI').toUpperCase()} • AUTO • ${sourceTag}`
         : 'CONFIG REQUIRED';
-      const tag = res.ok ? 'SUCCESS' : 'UNAVAILABLE';
+      const tag = res.ok ? 'AI ANSWERED' : 'FAILED';
       if (user) {
         await appendCloudMessage(user.uid, 'assistant', replyText, label, tag);
       } else {
@@ -593,26 +672,26 @@ export default function App() {
           { id: `a_${Date.now()}`, userId: 'local', role: 'assistant', content: replyText, providerLabel: label, statusTag: tag },
         ]);
       }
-      logCommand(clean, 'ai_chat', res.ok ? 'success' : 'error', res.ok ? label : replyText.slice(0, 160));
+      logCommand(clean, 'ai_chat', tag, res.ok ? label : replyText.slice(0, 160));
       if (res.ok) {
         setCoreState('success');
-        const replyLang = detectTextLanguage(replyText);
+        const replyLang = explicitLang || detectTextLanguage(replyText);
         setTimeout(() => speakText(replyText, replyLang), 350);
       } else {
         setCoreState('error');
       }
     } catch {
       const msg =
-        'The /api/ai/chat endpoint is unreachable in this preview. Deploy to Vercel to use your active encrypted provider (Groq, Gemini, OpenAI, Claude, or Custom).';
+        'The /api/ai/chat endpoint is unreachable in this preview. Deploy to Vercel to use your active encrypted provider.';
       if (user) {
-        await appendCloudMessage(user.uid, 'assistant', msg, 'PROXY OFFLINE', 'OFFLINE');
+        await appendCloudMessage(user.uid, 'assistant', msg, 'PROXY OFFLINE', 'FAILED');
       } else {
         setLocalMessages((prev) => [
           ...prev,
-          { id: `a_${Date.now()}`, userId: 'local', role: 'assistant', content: msg, providerLabel: 'PROXY OFFLINE', statusTag: 'OFFLINE' },
+          { id: `a_${Date.now()}`, userId: 'local', role: 'assistant', content: msg, providerLabel: 'PROXY OFFLINE', statusTag: 'FAILED' },
         ]);
       }
-      logCommand(clean, 'ai_chat', 'offline', msg);
+      logCommand(clean, 'ai_chat', 'FAILED', msg);
       setCoreState('offline');
     }
   }
@@ -630,6 +709,7 @@ export default function App() {
       prefs.voiceLanguage,
       (transcript, isFinal) => {
         setPrompt(transcript);
+        setLastTranscript(transcript);
         if (isFinal) {
           setListening(false);
           setCoreState('idle');
@@ -662,6 +742,7 @@ export default function App() {
           return;
         }
         setPrompt(res.text);
+        setLastTranscript(res.text);
         if (res.text.trim()) {
           await sendChat(res.text);
         } else {
@@ -1112,6 +1193,11 @@ export default function App() {
                       ? 'Assistant paused — tap Resume to continue'
                       : 'Say "Hey Jarvis" or tap mic to talk (EN / हिंदी / বাংলা)'}
                 </div>
+                {lastTranscript && (
+                  <div className="muted" style={{ fontSize: 11, textAlign: 'center', maxWidth: 440, color: palette.secondary }}>
+                    Transcript: &ldquo;{lastTranscript}&rdquo;
+                  </div>
+                )}
                 {voiceWarning && (
                   <div style={{ fontSize: 11, color: palette.warning, textAlign: 'center', maxWidth: 420 }}>
                     {voiceWarning}
@@ -1510,18 +1596,33 @@ export default function App() {
                   ))}
                 </select>
 
-                <div className="between" style={{ marginBottom: 10 }}>
+                <div className="between" style={{ marginBottom: 8 }}>
                   <label className="muted">Speaking Speed: {prefs.speechRate.toFixed(1)}x</label>
+                  <span className="muted" style={{ fontSize: 11 }}>Test Voices:</span>
+                </div>
+                <div className="row" style={{ marginBottom: 10 }}>
                   <button
                     className="hud-btn"
-                    onClick={() => {
-                      const lang = prefs.voiceLanguage === 'auto' ? 'en-IN' : prefs.voiceLanguage;
-                      speakText(buildTimeGreeting(prefs.ownerName, lang), lang, true);
-                    }}
+                    onClick={() => speakText(buildTimeGreeting(prefs.ownerName, 'en-IN'), 'en-IN', true)}
                   >
-                    <Volume2 size={14} /> Test Voice
+                    <Volume2 size={14} /> English {hasVoiceForLanguage('en-IN') ? '✓' : '(Fallback)'}
+                  </button>
+                  <button
+                    className="hud-btn"
+                    onClick={() => speakText(buildTimeGreeting(prefs.ownerName, 'hi-IN'), 'hi-IN', true)}
+                  >
+                    <Volume2 size={14} /> Hindi (हिंदी) {hasVoiceForLanguage('hi-IN') ? '✓' : '(Missing)'}
+                  </button>
+                  <button
+                    className="hud-btn"
+                    onClick={() => speakText(buildTimeGreeting(prefs.ownerName, 'bn-IN'), 'bn-IN', true)}
+                  >
+                    <Volume2 size={14} /> Bengali (বাংলা) {hasVoiceForLanguage('bn-IN') ? '✓' : '(Missing)'}
                   </button>
                 </div>
+                {voiceWarning && (
+                  <p style={{ color: palette.warning, fontSize: 12, marginTop: 0 }}>{voiceWarning}</p>
+                )}
                 <input
                   type="range"
                   min={0.6}

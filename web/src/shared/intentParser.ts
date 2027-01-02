@@ -1,7 +1,7 @@
 import type { AllowedRemoteTool, VoiceLanguage } from './types';
 
 export interface ParsedCommandIntent {
-  toolName: AllowedRemoteTool | 'daily_briefing' | 'switch_language' | 'greeting';
+  toolName: AllowedRemoteTool | 'daily_briefing' | 'switch_language' | 'greeting' | 'capability_query';
   target: string;
   numericValue?: number;
   languageHint?: VoiceLanguage;
@@ -9,9 +9,23 @@ export interface ParsedCommandIntent {
 }
 
 /**
+ * Detects an explicit one-shot response language requested in the prompt
+ * (e.g. "Introduce yourself in Bengali." or "Explain gravity in Hindi").
+ */
+export function detectExplicitLanguageRequest(text: string): 'en-IN' | 'hi-IN' | 'bn-IN' | null {
+  const lower = text.toLowerCase();
+  if (/\bin\s+(bengali|bangla)\b|বাংলায়/.test(lower)) return 'bn-IN';
+  if (/\bin\s+hindi\b|हिंदी\s*में|हिन्दी\s*में/.test(lower)) return 'hi-IN';
+  if (/\bin\s+english\b/.test(lower)) return 'en-IN';
+  return null;
+}
+
+/**
  * Detects script/language from text for automatic multilingual responses and TTS.
  */
 export function detectTextLanguage(text: string): 'en-IN' | 'hi-IN' | 'bn-IN' {
+  const explicit = detectExplicitLanguageRequest(text);
+  if (explicit) return explicit;
   if (/[\u0980-\u09FF]/.test(text)) return 'bn-IN';
   if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
 
@@ -54,15 +68,51 @@ const APP_ALIASES: Record<string, string> = {
 function normalizeAppName(raw: string): string {
   const clean = raw
     .toLowerCase()
-    .replace(/\b(the|app|application|ta|ti|ko|কে|টা|টি|কো)\b/gi, '')
+    .replace(/\b(the|my|app|application|ta|ti|ko|কে|টা|টি|কো)\b/gi, '')
     .replace(/[.,!?।]+$/g, '')
     .trim();
   return APP_ALIASES[clean] || clean;
 }
 
 /**
+ * Builds an honest explanation when the user asks a capability question
+ * such as "Can you control my laptop volume?" or "Can you open Notepad?".
+ */
+export function buildCapabilityAnswer(
+  topic: string,
+  windowsConnected: boolean,
+  lang: 'en-IN' | 'hi-IN' | 'bn-IN'
+): string {
+  const statusEn = windowsConnected
+    ? 'Yes — your Windows 11 companion is connected and ready for authorized commands.'
+    : 'I support that through the paired Windows 11 companion, which is currently NOT connected. Please pair your laptop under Settings → Devices & Remote.';
+
+  const detailsEn: Record<string, string> = {
+    volume: 'Available controls: set volume (0–100%), increase/decrease volume, and mute/unmute.',
+    brightness: 'Available controls: set brightness (5–100%) and adjust brightness up or down.',
+    apps: 'Available controls: launch or close approved Windows apps (Chrome, Edge, Notepad, Calculator, VS Code, Explorer, Spotify, WhatsApp).',
+    files: 'Available controls: search, open, preview, copy, move, rename, and delete (with confirmation) files inside authorized folders.',
+    power: 'Available controls: lock, sleep, restart (confirmation required), and shut down (confirmation required).',
+    general: 'Available Windows controls: apps, volume, brightness, windows, YouTube/media, browser tabs, files, and protected power actions.',
+  };
+
+  if (lang === 'hi-IN') {
+    return windowsConnected
+      ? `हाँ, आपका Windows 11 Companion कनेक्टेड है। आप बोल सकते हैं: "Volume 60", "Notepad खोलो", "Brightness 70", या "YouTube खोलो"।`
+      : `मैं Windows Companion के ज़रिए ${topic} कंट्रोल कर सकता हूँ, लेकिन अभी आपका लैपटॉप कनेक्टेड नहीं है। कृपया Settings → Devices & Remote से अपना Windows लैपटॉप पेयर करें।`;
+  }
+  if (lang === 'bn-IN') {
+    return windowsConnected
+      ? `হ্যাঁ, আপনার Windows 11 Companion সংযুক্ত আছে। আপনি বলতে পারেন: "Volume 60", "Notepad খোলো", "Brightness 70", বা "YouTube খোলো"।`
+      : `আমি Windows Companion-এর মাধ্যমে ${topic} নিয়ন্ত্রণ করতে পারি, কিন্তু এখন আপনার ল্যাপটপ সংযুক্ত নেই। অনুগ্রহ করে Settings → Devices & Remote থেকে ল্যাপটপ পেয়ার করুন।`;
+  }
+
+  return `${statusEn} ${detailsEn[topic] || detailsEn.general}`;
+}
+
+/**
  * Multilingual intent parser (English, Hindi Roman/Devanagari, Bengali Roman/Bangla).
- * Used for instant structured routing without arbitrary shell execution.
+ * Handles capability questions honestly and routes actionable commands directly.
  */
 export function parseMultilingualIntent(
   rawInput: string,
@@ -78,15 +128,49 @@ export function parseMultilingualIntent(
   const lower = cleaned.toLowerCase();
   if (!lower) return null;
 
-  // Explicit language switching requests
-  if (/(talk|speak|respond|reply|introduce).*(bengali|bangla)|বাংলায়\s*(বলো|কথা)/.test(lower)) {
+  // Explicit PERSISTENT language switch only (never intercept "Introduce yourself in Bengali"!)
+  if (
+    /^(please\s+)?(always\s+)?(talk|speak|respond|reply|switch|change\s+language)\s+(to\s+|in\s+)?(bengali|bangla)(\s+from\s+now)?$/i.test(lower) ||
+    /^(বাংলায়\s*(বলো|কথা\s*বলো))$/.test(lower)
+  ) {
     return { toolName: 'switch_language', target: 'bn-IN', languageHint: 'bn-IN' };
   }
-  if (/(talk|speak|respond|reply|introduce).*(hindi)|hindi\s+mein\s+baat|हिंदी\s*में\s*(बोलो|बात)/.test(lower)) {
+  if (
+    /^(please\s+)?(always\s+)?(talk|speak|respond|reply|switch|change\s+language)\s+(to\s+|in\s+)?hindi(\s+from\s+now)?$/i.test(lower) ||
+    /^(hindi\s+mein\s+baat\s+karo|हिंदी\s*में\s*(बोलो|बात\s*करो)|हिन्दी\s*में\s*(बोलो|बात\s*करो))$/.test(lower)
+  ) {
     return { toolName: 'switch_language', target: 'hi-IN', languageHint: 'hi-IN' };
   }
-  if (/(talk|speak|respond|reply).*(english)|english\s+mein\s+baat/.test(lower)) {
+  if (
+    /^(please\s+)?(always\s+)?(talk|speak|respond|reply|switch|change\s+language)\s+(to\s+|in\s+)?english(\s+from\s+now)?$/i.test(lower) ||
+    /^(english\s+mein\s+baat\s+karo)$/.test(lower)
+  ) {
     return { toolName: 'switch_language', target: 'en-IN', languageHint: 'en-IN' };
+  }
+
+  // Capability questions ("Can you control my laptop volume?", "Do you control brightness?", etc.)
+  const isCapabilityAsk =
+    /^(can|could|do|are|will)\s+(you|jarvis)\s+(able\s+to\s+)?(control|change|adjust|set|open|launch|close|manage|shut\s*down|restart|lock|search)\b/i.test(lower) ||
+    /(kya\s+tum|tumi\s+ki)\s+.*(control|volume|brightness|app|laptop|pc|korte\s+par|kar\s+sakte)/i.test(lower);
+  if (isCapabilityAsk) {
+    if (/(volume|sound|audio|mute|awaz|ভলিউম|वॉल्यूम)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'volume' };
+    }
+    if (/(brightness|screen\s+light|ব্রাইটনেস|ब्राइटनेस)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'brightness' };
+    }
+    if (/(app|chrome|notepad|vscode|spotify|launch|open\s+apps)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'apps' };
+    }
+    if (/(file|folder|document)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'files' };
+    }
+    if (/(shut\s*down|restart|sleep|lock|power)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'power' };
+    }
+    if (/(laptop|pc|computer|windows|device)/.test(lower)) {
+      return { toolName: 'capability_query', target: 'general' };
+    }
   }
 
   // Daily briefing
@@ -101,14 +185,14 @@ export function parseMultilingualIntent(
   if (/\b(restart|reboot)\b/.test(lower)) {
     return { toolName: 'power_restart', target: 'windows' };
   }
-  if (/\block\s*(pc|laptop|computer|windows|screen)?\b/.test(lower)) {
+  if (/\block\s*(my\s+)?(pc|laptop|computer|windows|screen)?\b/.test(lower)) {
     return { toolName: 'power_lock', target: 'windows' };
   }
-  if (/\bsleep\s*(pc|laptop|computer|windows)?\b/.test(lower)) {
+  if (/\bsleep\s*(my\s+)?(pc|laptop|computer|windows)?\b/.test(lower)) {
     return { toolName: 'power_sleep', target: 'windows' };
   }
 
-  // Volume controls (EN / HI / BN)
+  // Volume controls (EN / HI / BN) — covers "Volume 60", "Set my laptop volume to 60%", "awaz kam karo", etc.
   if (/(volume|sound|awaz|आवाज़|आवाज|वॉल्यूम|ভলিউম|আওয়াজ)/.test(lower)) {
     if (/(unmute|আনমিউট|अनम्यूट)/.test(lower)) return { toolName: 'mute_volume', target: 'off' };
     if (/(mute|মিউট|म्यूट)/.test(lower)) return { toolName: 'mute_volume', target: 'on' };
@@ -117,22 +201,28 @@ export function parseMultilingualIntent(
       const pct = Math.max(0, Math.min(100, Number(numMatch[1])));
       return { toolName: 'set_volume', target: 'master', numericValue: pct };
     }
-    if (/(up|increase|higher|badhao|barao|বাড়াও|बढ़ाओ)/.test(lower)) {
+    if (/(up|increase|higher|louder|badhao|barao|বাড়াও|बढ़ाओ)/.test(lower)) {
       return { toolName: 'adjust_volume', target: 'master', numericValue: 15 };
     }
-    if (/(down|decrease|lower|kam|komao|কমাও|कम)/.test(lower)) {
+    if (/(down|decrease|lower|quieter|kam|komao|কমাও|कम)/.test(lower)) {
       return { toolName: 'adjust_volume', target: 'master', numericValue: -15 };
     }
   }
   if (lower === 'mute' || lower === 'mute audio') return { toolName: 'mute_volume', target: 'on' };
   if (lower === 'unmute' || lower === 'unmute audio') return { toolName: 'mute_volume', target: 'off' };
 
-  // Brightness controls
+  // Brightness controls (EN / HI / BN)
   if (/(brightness|ব্রাইটনেস|ब्राइटनेस|screen\s+light)/.test(lower)) {
     const numMatch = lower.match(/(\d{1,3})/);
     if (numMatch) {
       const pct = Math.max(5, Math.min(100, Number(numMatch[1])));
       return { toolName: 'set_brightness', target: 'display', numericValue: pct };
+    }
+    if (/(up|increase|brighter|higher|badhao|barao|বাড়াও|बढ़ाओ)/.test(lower)) {
+      return { toolName: 'set_brightness', target: 'display', numericValue: 85 };
+    }
+    if (/(down|decrease|dim|lower|kam|komao|কমাও|कम)/.test(lower)) {
+      return { toolName: 'set_brightness', target: 'display', numericValue: 35 };
     }
   }
 
@@ -174,8 +264,8 @@ export function parseMultilingualIntent(
   }
 
   // English / Hindi / Bengali App Open
-  // Examples: "open Chrome", "Chrome kholo", "Chrome ta kholo", "ক্রোম খোলো", "क्रोम खोलो"
-  const openEn = cleaned.match(/^(?:open|launch|start)\s+(.+)$/i);
+  // Examples: "open Notepad", "Chrome kholo", "Chrome ta kholo", "নোটপ্যাড খোলো", "नोटपैड खोलो"
+  const openEn = cleaned.match(/^(?:please\s+)?(?:open|launch|start)\s+(.+)$/i);
   if (openEn) {
     const rawTarget = openEn[1].trim();
     if (/^https?:\/\//i.test(rawTarget) || /\.(com|in|org|net|io)$/i.test(rawTarget)) {
@@ -201,7 +291,7 @@ export function parseMultilingualIntent(
   }
 
   // File search
-  const fileSearchMatch = cleaned.match(/^(?:find|search)\s+(?:file|files|document)\s+(.+)$/i);
+  const fileSearchMatch = cleaned.match(/^(?:find|search)\s+(?:my\s+)?(?:file|files|document|pdf)\s+(.+)$/i);
   if (fileSearchMatch) {
     return { toolName: 'file_search', target: fileSearchMatch[1].trim() };
   }
@@ -213,8 +303,8 @@ export function parseMultilingualIntent(
   }
 
   // Window actions
-  if (/^minimize(\s+window)?$/.test(lower)) return { toolName: 'window_minimize', target: '' };
-  if (/^maximize(\s+window)?$/.test(lower)) return { toolName: 'window_maximize', target: '' };
+  if (/^minimize(\s+(the\s+)?window)?$/.test(lower)) return { toolName: 'window_minimize', target: '' };
+  if (/^maximize(\s+(the\s+)?window)?$/.test(lower)) return { toolName: 'window_maximize', target: '' };
 
   return null;
 }

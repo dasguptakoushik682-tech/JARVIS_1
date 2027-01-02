@@ -108,7 +108,7 @@ export const MediaView: React.FC<CommonProps> = ({ palette, selectedDeviceId, on
       ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`
       : 'https://www.youtube.com';
     window.open(url, '_blank', 'noopener,noreferrer');
-    onLogLocalAction(q ? `YouTube search: ${q}` : 'Open YouTube', 'youtube_search', 'opened', 'Opened YouTube in a new browser tab.');
+    onLogLocalAction(q ? `YouTube search: ${q}` : 'Open YouTube', 'youtube_search', 'ACTION EXECUTED', 'Opened YouTube in a new browser tab.');
   };
 
   return (
@@ -157,7 +157,7 @@ export const WebView: React.FC<CommonProps> = ({ palette, onDispatchRemote, onLo
     }
     setNotice('');
     window.open(safe, '_blank', 'noopener,noreferrer');
-    onLogLocalAction(`Open URL: ${safe}`, 'browser_open', 'opened', 'Opened in a new browser tab.');
+    onLogLocalAction(`Open URL: ${safe}`, 'browser_open', 'ACTION EXECUTED', 'Opened in a new browser tab.');
   };
 
   const handleSearch = (e: React.FormEvent) => {
@@ -165,7 +165,7 @@ export const WebView: React.FC<CommonProps> = ({ palette, onDispatchRemote, onLo
     const q = searchInput.trim();
     if (!q) return;
     window.open(`https://www.google.com/search?q=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
-    onLogLocalAction(`Search: ${q}`, 'browser_search', 'opened', 'Opened Google Search in a new tab.');
+    onLogLocalAction(`Search: ${q}`, 'browser_search', 'ACTION EXECUTED', 'Opened Google Search in a new tab.');
   };
 
   return (

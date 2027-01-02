@@ -96,6 +96,13 @@ export default function App() {
   const [keySlot, setKeySlot] = useState<'gemini_key' | 'groq_key' | 'openai_key' | 'claude_key' | 'custom_key'>('groq_key');
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
+  const [greetingEnabled, setGreetingEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('jarvis_desktop_greeting_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const greetedRef = useRef(false);
 
   const palette = resolveJarvisPalette({
@@ -103,20 +110,59 @@ export default function App() {
     themeId,
   });
 
-  useEffect(() => {
-    const timer = setTimeout(() => setShowWelcome(false), 1800);
-    if (!greetedRef.current) {
-      greetedRef.current = true;
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && !speakerMuted) {
-        try {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(`${getLocalGreeting('Koushik')} JARVIS Desktop Command Center is online.`);
-          utter.lang = 'en-IN';
-          window.speechSynthesis.speak(utter);
-        } catch {
-          // SpeechSynthesis unavailable on host
+  async function buildBriefingSpeech(): Promise<string> {
+    const nowTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    let weatherSentence = 'Live weather data is currently unavailable.';
+    let marketSentence = 'Live market data is currently unavailable.';
+    try {
+      const wResp = await fetch(
+        'https://api.open-meteo.com/v1/forecast?latitude=26.7271&longitude=88.3953&current=temperature_2m,precipitation_probability'
+      );
+      if (wResp.ok) {
+        const w = (await wResp.json()) as { current?: { temperature_2m?: number; precipitation_probability?: number } };
+        if (typeof w.current?.temperature_2m === 'number') {
+          weatherSentence = `In Siliguri, it is ${w.current.temperature_2m.toFixed(0)} degrees Celsius${typeof w.current.precipitation_probability === 'number' ? ` with ${w.current.precipitation_probability}% rain chance` : ''}.`;
         }
       }
+    } catch {
+      // Offline fallback sentence preserved
+    }
+    try {
+      const mResp = await fetch(
+        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_24hr_change=true'
+      );
+      if (mResp.ok) {
+        const m = (await mResp.json()) as { bitcoin?: { usd?: number; usd_24h_change?: number } };
+        if (typeof m.bitcoin?.usd === 'number') {
+          const chg = typeof m.bitcoin.usd_24h_change === 'number' ? m.bitcoin.usd_24h_change.toFixed(1) : '0';
+          marketSentence = `Bitcoin is at $${Math.round(m.bitcoin.usd).toLocaleString()} (${chg}% 24h).`;
+        }
+      }
+    } catch {
+      // Offline fallback sentence preserved
+    }
+    return `${getLocalGreeting('Koushik')} It is ${nowTime}. ${weatherSentence} ${marketSentence}`;
+  }
+
+  function speakDesktopText(text: string) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || speakerMuted) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-IN';
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // SpeechSynthesis unavailable on host
+    }
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => setShowWelcome(false), 1800);
+    if (!greetedRef.current && greetingEnabled) {
+      greetedRef.current = true;
+      void buildBriefingSpeech().then((briefing) => {
+        if (!speakerMuted) speakDesktopText(briefing);
+      });
     }
     window.jarvisDesktop?.onTrayState((s) => {
       setPaused(s.paused);
@@ -265,7 +311,7 @@ export default function App() {
               }}
             />
           </label>
-          <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+          <label style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 13 }}>
             <span>Screen Capture / OCR Permission</span>
             <input
               type="checkbox"
@@ -276,6 +322,28 @@ export default function App() {
               }}
             />
           </label>
+          <label style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 13 }}>
+            <span>Spoken Greeting &amp; Briefing on Launch</span>
+            <input
+              type="checkbox"
+              checked={greetingEnabled}
+              onChange={(e) => {
+                setGreetingEnabled(e.target.checked);
+                try {
+                  localStorage.setItem('jarvis_desktop_greeting_enabled', String(e.target.checked));
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+            />
+          </label>
+          <button
+            className="hud-btn"
+            style={{ width: '100%', marginTop: 6 }}
+            onClick={() => void buildBriefingSpeech().then(speakDesktopText)}
+          >
+            Speak Time, Weather &amp; Market Briefing
+          </button>
         </section>
 
         {/* Center: Arc Reactor & Validated Controls */}
