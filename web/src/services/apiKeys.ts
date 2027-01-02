@@ -6,9 +6,10 @@ export type CustomProtocol = 'openai_compatible' | 'anthropic_compatible';
 export interface ProviderVaultStatus {
   provider: AiProviderId;
   configured: boolean;
+  inheritedFromCustom?: boolean;
   serverFallbackAvailable: boolean;
   maskedKey: string;
-  model: string;
+  autoModel: string;
   customName: string;
   customEndpoint: string;
   customProtocol: CustomProtocol;
@@ -30,7 +31,8 @@ export interface VaultListResponse {
 export interface KeyTestResult {
   ok: boolean;
   provider: AiProviderId;
-  model?: string;
+  autoModel?: string;
+  discoveredCount?: number;
   latencyMs?: number;
   errorCode?: string;
   message: string;
@@ -54,14 +56,14 @@ export async function fetchKeyVaultStatus(): Promise<VaultListResponse> {
   if (!res.ok) {
     return {
       serverReady: false,
-      activeProvider: 'gemini',
+      activeProvider: 'groq',
       providers: [],
       error: data.error || `Server responded HTTP ${res.status}.`,
     };
   }
   return {
     serverReady: Boolean(data.serverReady),
-    activeProvider: data.activeProvider || 'gemini',
+    activeProvider: data.activeProvider || 'groq',
     providers: data.providers || [],
   };
 }
@@ -70,23 +72,35 @@ export async function saveApiKey(params: {
   action: 'save' | 'replace';
   provider: AiProviderId;
   apiKey: string;
-  model: string;
   customName?: string;
   customEndpoint?: string;
   customProtocol?: CustomProtocol;
   activate?: boolean;
-}): Promise<{ ok: boolean; maskedKey?: string; error?: string }> {
+}): Promise<{ ok: boolean; maskedKey?: string; autoModel?: string; verified?: boolean; warning?: string; error?: string }> {
   const headers = await authHeaders();
   const res = await fetch('/api/keys/manage', {
     method: 'POST',
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as { ok?: boolean; maskedKey?: string; error?: string };
+  const data = (await res.json()) as {
+    ok?: boolean;
+    maskedKey?: string;
+    autoModel?: string;
+    verified?: boolean;
+    warning?: string;
+    error?: string;
+  };
   if (!res.ok) {
     return { ok: false, error: data.error || `Save failed (HTTP ${res.status}).` };
   }
-  return { ok: true, maskedKey: data.maskedKey };
+  return {
+    ok: true,
+    maskedKey: data.maskedKey,
+    autoModel: data.autoModel,
+    verified: data.verified,
+    warning: data.warning,
+  };
 }
 
 export async function activateProvider(provider: AiProviderId): Promise<{ ok: boolean; error?: string }> {
@@ -114,7 +128,6 @@ export async function deleteApiKey(provider: AiProviderId): Promise<{ ok: boolea
 export async function testProviderKey(params: {
   provider: AiProviderId;
   apiKey?: string;
-  model?: string;
   customEndpoint?: string;
   customProtocol?: CustomProtocol;
   useSavedKey?: boolean;
@@ -129,7 +142,8 @@ export async function testProviderKey(params: {
   return {
     ok: Boolean(data.ok),
     provider: params.provider,
-    model: data.model,
+    autoModel: data.autoModel,
+    discoveredCount: data.discoveredCount,
     latencyMs: data.latencyMs,
     errorCode: data.errorCode,
     message: data.message || data.error || `Test returned HTTP ${res.status}.`,

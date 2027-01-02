@@ -128,12 +128,48 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    fun getSystemBrightnessPercent(): Int? {
+        return runCatching {
+            val raw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            ((raw * 100f) / 255f).roundToInt().coerceIn(0, 100)
+        }.getOrNull()
+    }
+
+    fun adjustSystemBrightness(deltaPercent: Int): JarvisActionResult {
+        val current = getSystemBrightnessPercent() ?: 50
+        return setSystemBrightnessPercent(current + deltaPercent)
+    }
+
     fun openWriteSettingsScreen() {
         val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }
+    }
+
+    fun openNotificationAccessSettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    fun openApkWithSystemChooser(apkUri: Uri): JarvisActionResult {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeIntent(intent, "Opened Android system package installer prompt.", "open_apk")
     }
 
     fun dispatchMediaKey(keyCode: Int): JarvisActionResult {

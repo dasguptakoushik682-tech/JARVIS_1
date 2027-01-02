@@ -141,7 +141,7 @@ service cloud.firestore {
         data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 120 &&
         data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90 &&
         data.locationLon is number && data.locationLon >= -180 && data.locationLon <= 180 &&
-        data.defaultAiProvider in ['gemini', 'openai', 'claude', 'custom'] &&
+        data.defaultAiProvider in ['gemini', 'groq', 'openai', 'claude', 'custom'] &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 

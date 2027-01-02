@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AI_PROVIDERS, DEFAULT_PREFERENCES, type JarvisThemeId } from '@shared/types';
 import { THEME_OPTIONS, resolveJarvisPalette } from '@shared/themes';
 import type { JarvisDesktopBridge } from '../electron/preload';
@@ -91,9 +91,12 @@ export default function App() {
   const [lastResult, setLastResult] = useState('Ready — connected to local Windows 11 agent.');
   const [telemetry, setTelemetry] = useState<Record<string, unknown>>({});
   const [pendingPower, setPendingPower] = useState<'power_restart' | 'power_shutdown' | null>(null);
-  const [secretStatus, setSecretStatus] = useState({ gemini: false, openai: false, claude: false, custom: false, dpapiAvailable: false });
+  const [secretStatus, setSecretStatus] = useState({ gemini: false, groq: false, openai: false, claude: false, custom: false, dpapiAvailable: false });
   const [keyInput, setKeyInput] = useState('');
-  const [keySlot, setKeySlot] = useState<'gemini_key' | 'openai_key' | 'claude_key' | 'custom_key'>('gemini_key');
+  const [keySlot, setKeySlot] = useState<'gemini_key' | 'groq_key' | 'openai_key' | 'claude_key' | 'custom_key'>('groq_key');
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const greetedRef = useRef(false);
 
   const palette = resolveJarvisPalette({
     ...DEFAULT_PREFERENCES,
@@ -102,8 +105,26 @@ export default function App() {
 
   useEffect(() => {
     const timer = setTimeout(() => setShowWelcome(false), 1800);
+    if (!greetedRef.current) {
+      greetedRef.current = true;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && !speakerMuted) {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(`${getLocalGreeting('Koushik')} JARVIS Desktop Command Center is online.`);
+          utter.lang = 'en-IN';
+          window.speechSynthesis.speak(utter);
+        } catch {
+          // SpeechSynthesis unavailable on host
+        }
+      }
+    }
     window.jarvisDesktop?.onTrayState((s) => {
       setPaused(s.paused);
+      setSpeakerMuted(s.speakerMuted);
+      setMicMuted(s.micMuted);
+      if (s.speakerMuted && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     });
     const poll = async () => {
       if (!window.jarvisDesktop) return;
@@ -176,6 +197,11 @@ export default function App() {
           <span style={{ fontSize: 12, color: agentOnline ? palette.success : palette.warning }}>
             ● Agent {agentOnline ? 'Connected (127.0.0.1:8765)' : 'Offline'}
           </span>
+          {(micMuted || speakerMuted) && (
+            <span style={{ fontSize: 11, color: palette.warning }}>
+              {micMuted ? 'MIC MUTED' : ''}{micMuted && speakerMuted ? ' • ' : ''}{speakerMuted ? 'SPEAKER MUTED' : ''}
+            </span>
+          )}
         </div>
         <div>
           <h1 className="wordmark">JARVIS</h1>
@@ -278,9 +304,23 @@ export default function App() {
             <button className="hud-btn" onClick={() => void exec('set_volume', 'master', volume)}>Set Vol</button>
             <button className="hud-btn" onClick={() => void exec('mute_volume', 'toggle')}>Mute</button>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <input type="range" min={5} max={100} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} style={{ flex: 1 }} />
+            <button className="hud-btn" onClick={() => void exec('adjust_brightness', 'display', -10)}>−</button>
+            <button className="hud-btn" onClick={() => void exec('adjust_brightness', 'display', 10)}>+</button>
             <button className="hud-btn" onClick={() => void exec('set_brightness', 'display', brightness)}>Set Bright</button>
+            <button
+              className="hud-btn"
+              onClick={async () => {
+                if (!window.jarvisDesktop) return;
+                const res = await window.jarvisDesktop.agentExecute({ toolName: 'get_brightness' });
+                const data = res && typeof res === 'object' && 'data' in res ? (res.data as Record<string, unknown>) : null;
+                if (data && typeof data.brightnessPercent === 'number') setBrightness(data.brightnessPercent);
+                setLastResult(`${String(res.status || 'INFO')}: ${String(res.message || '')}`);
+              }}
+            >
+              Read
+            </button>
           </div>
 
           <h4 className="panel-title" style={{ marginTop: 6 }}>Power Controls (Protected)</h4>
@@ -296,20 +336,30 @@ export default function App() {
         <section className="hud-panel">
           <h3 className="panel-title">My AI API Keys</h3>
           <p style={{ fontSize: 12, color: palette.onSurfaceMuted, marginTop: 0 }}>
-            Encrypted with Windows DPAPI: {secretStatus.dpapiAvailable ? 'Active' : 'Unavailable'}. Default provider: Gemini.
+            Encrypted with Windows DPAPI: {secretStatus.dpapiAvailable ? 'Active' : 'Unavailable'}. Model selection is managed automatically by JARVIS.
           </p>
           {AI_PROVIDERS.map((p) => {
-            const configured = p.id === 'gemini' ? secretStatus.gemini : p.id === 'openai' ? secretStatus.openai : p.id === 'claude' ? secretStatus.claude : secretStatus.custom;
+            const configured =
+              p.id === 'gemini'
+                ? secretStatus.gemini
+                : p.id === 'groq'
+                  ? secretStatus.groq
+                  : p.id === 'openai'
+                    ? secretStatus.openai
+                    : p.id === 'claude'
+                      ? secretStatus.claude
+                      : secretStatus.custom;
             return (
               <div key={p.id} style={{ padding: 8, marginBottom: 8, border: `1px solid ${palette.borderGlow}` }}>
                 <strong>{p.displayName}</strong>
                 <div style={{ fontSize: 11, color: configured ? palette.success : palette.warning }}>
-                  {configured ? 'Key saved in OS Vault' : 'Not configured'}
+                  {configured ? 'Key saved in OS Vault • Auto Model' : 'Not configured'}
                 </div>
               </div>
             );
           })}
           <select className="hud-input" value={keySlot} onChange={(e) => setKeySlot(e.target.value as typeof keySlot)} style={{ marginBottom: 8 }}>
+            <option value="groq_key">Groq API Key</option>
             <option value="gemini_key">Google Gemini Key</option>
             <option value="openai_key">OpenAI Key</option>
             <option value="claude_key">Anthropic Claude Key</option>

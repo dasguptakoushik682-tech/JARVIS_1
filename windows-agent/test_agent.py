@@ -69,6 +69,29 @@ class TestJarvisAgentValidator(unittest.TestCase):
             self.assertIsNone(bad_path)
             self.assertIn("Access denied", msg)
 
+    def test_brightness_adjust_and_read(self) -> None:
+        self.assertTrue(validate_command("get_brightness").valid)
+        self.assertTrue(validate_command("adjust_brightness", numeric_value=15).valid)
+        self.assertTrue(validate_command("adjust_brightness", numeric_value=-20).valid)
+        self.assertFalse(validate_command("adjust_brightness", numeric_value=150).valid)
+
+    def test_safe_input_controls(self) -> None:
+        self.assertTrue(validate_command("input_click", "double").valid)
+        self.assertFalse(validate_command("input_click", "triple_exploit").valid)
+        self.assertTrue(validate_command("input_hotkey", "ctrl+c").valid)
+        self.assertFalse(validate_command("input_hotkey", "win+r").valid)
+        self.assertTrue(validate_command("input_type", "Hello Koushik").valid)
+        self.assertFalse(validate_command("input_type", "line1\nline2").valid)
+
+    def test_legacy_action_mapping(self) -> None:
+        try:
+            from server import map_legacy_action
+        except ModuleNotFoundError:
+            self.skipTest("fastapi/dotenv not installed in this Python runtime")
+        self.assertEqual(map_legacy_action("power", "shutdown"), ("power_shutdown", "windows", None))
+        self.assertEqual(map_legacy_action("volume", "", 40), ("set_volume", "", 40))
+        self.assertEqual(map_legacy_action("app", "chrome"), ("open_app", "chrome", None))
+
 
 if __name__ == "__main__":
     unittest.main()

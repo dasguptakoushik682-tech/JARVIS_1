@@ -92,6 +92,21 @@ class JarvisRepository(private val dao: JarvisDao) {
             )
         }
 
+        // Idempotently add Groq for existing upgraded installs without wiping saved records.
+        if (dao.getProviderById(AiProviderType.GROQ.id) == null) {
+            dao.upsertProvider(
+                AiProviderConfigEntity(
+                    providerId = AiProviderType.GROQ.id,
+                    displayName = "Groq",
+                    endpointUrl = "https://api.groq.com/openai/v1",
+                    selectedModel = "openai/gpt-oss-20b",
+                    isPrimary = false,
+                    isFallback = false,
+                    connectionStatus = "Key Required"
+                )
+            )
+        }
+
         if (dao.countRoutines() == 0) {
             dao.upsertRoutine(
                 RoutineEntity(

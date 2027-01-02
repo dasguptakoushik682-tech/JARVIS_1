@@ -37,10 +37,17 @@ class VoiceEngine(private val context: Context) {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _ttsWarning = MutableStateFlow<String?>(null)
+    val ttsWarning: StateFlow<String?> = _ttsWarning.asStateFlow()
+
+    private val _availableLanguages = MutableStateFlow<Set<String>>(emptySet())
+    val availableLanguages: StateFlow<Set<String>> = _availableLanguages.asStateFlow()
+
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
+                refreshAvailableLanguages()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _isSpeaking.value = true
@@ -59,29 +66,65 @@ class VoiceEngine(private val context: Context) {
         }
     }
 
+    private fun refreshAvailableLanguages() {
+        val locales = runCatching { tts?.availableLanguages.orEmpty() }.getOrDefault(emptySet())
+        _availableLanguages.value = locales.map { it.language.lowercase() }.toSet()
+    }
+
+    fun detectScriptLanguage(text: String, fallback: VoiceLanguage): VoiceLanguage {
+        if (text.any { it in '\u0980'..'\u09FF' }) return VoiceLanguage.BENGALI
+        if (text.any { it in '\u0900'..'\u097F' }) return VoiceLanguage.HINDI
+        return fallback
+    }
+
     fun speak(
         text: String,
         language: VoiceLanguage,
         rate: Float,
-        speakerMuted: Boolean
+        speakerMuted: Boolean,
+        volume: Float = 1.0f
     ) {
         if (speakerMuted || !ttsReady || text.isBlank()) return
+        // Self-echo guard: stop active microphone listener before speaking.
+        stopListening()
         val clean = text
             .replace(Regex("[*#`_]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(600)
-        val locale = when (language) {
+        val effectiveLang = if (language == VoiceLanguage.AUTO) detectScriptLanguage(clean, VoiceLanguage.ENGLISH) else language
+        val locale = when (effectiveLang) {
             VoiceLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
             VoiceLanguage.BENGALI -> Locale.forLanguageTag("bn-IN")
             VoiceLanguage.ENGLISH, VoiceLanguage.AUTO -> Locale.forLanguageTag("en-IN")
         }
         val langResult = tts?.setLanguage(locale)
         if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            if (effectiveLang == VoiceLanguage.HINDI || effectiveLang == VoiceLanguage.BENGALI) {
+                val label = if (effectiveLang == VoiceLanguage.HINDI) "Hindi (hi-IN)" else "Bengali (bn-IN)"
+                val msg = "No $label voice installed on this phone. Install it in Android Settings → Text-to-speech output."
+                _ttsWarning.value = msg
+                _lastError.value = msg
+                return
+            }
             tts?.setLanguage(Locale.US)
+        } else {
+            _ttsWarning.value = null
+        }
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
         }
         tts?.setSpeechRate(rate.coerceIn(0.6f, 1.8f))
-        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+    }
+
+    fun testVoice(language: VoiceLanguage, rate: Float, volume: Float = 1.0f) {
+        val sample = when (language) {
+            VoiceLanguage.HINDI -> "नमस्ते कौशिक, मैं जार्विस हूँ। आवाज़ प्रणाली तैयार है।"
+            VoiceLanguage.BENGALI -> "নমস্কার কৌশিক, আমি জার্ভিস। ভয়েস সিস্টেম প্রস্তুত।"
+            VoiceLanguage.ENGLISH, VoiceLanguage.AUTO -> "Hello Koushik, JARVIS voice output is online."
+        }
+        speak(sample, language, rate, speakerMuted = false, volume = volume)
     }
 
     fun stopSpeaking() {

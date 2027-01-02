@@ -62,10 +62,10 @@ class AiEngine(private val keyStore: SecureKeyStore) {
 
     private fun buildSystemPrompt(ownerName: String, memorySummary: String, lang: VoiceLanguage): String {
         val langHint = when (lang) {
-            VoiceLanguage.ENGLISH -> "Respond in English."
-            VoiceLanguage.HINDI -> "Respond naturally in Hindi (Devanagari or friendly Hinglish)."
-            VoiceLanguage.BENGALI -> "Respond naturally in Bengali (Bangla script or friendly Banglish)."
-            VoiceLanguage.AUTO -> "Match the user's language (English, Hindi, Bengali, or mixed language)."
+            VoiceLanguage.ENGLISH -> "Respond clearly in English."
+            VoiceLanguage.HINDI -> "Respond naturally in Hindi using Devanagari script (unless the user explicitly writes in Roman Hindi)."
+            VoiceLanguage.BENGALI -> "Respond naturally in Bengali using Bangla script (unless the user explicitly writes in Roman Bengali)."
+            VoiceLanguage.AUTO -> "Detect the user's language (English, Hindi, Bengali, or mixed speech) and respond in the SAME language using proper Unicode script (Devanagari for Hindi, Bangla for Bengali)."
         }
         return """
             You are JARVIS, a helpful, concise, friendly personal AI assistant built for $ownerName (located in Siliguri, West Bengal, India).
@@ -156,11 +156,25 @@ class AiEngine(private val keyStore: SecureKeyStore) {
                 historyPairs = historyPairs,
                 onPartialText = onPartialText
             )
-            AiProviderType.OPENAI.id -> invokeOpenAiCompatible(
+            AiProviderType.GROQ.id -> {
+                val customLegacyKey = keyStore.getSecret(SecureKeyStore.SLOT_CUSTOM_KEY)
+                val groqKey = keyStore.getSecret(SecureKeyStore.SLOT_GROQ_KEY).ifBlank { customLegacyKey }
+                invokeOpenAiCompatibleWithAutoModel(
+                    providerId = AiProviderType.GROQ.id,
+                    baseUrl = provider.endpointUrl.ifBlank { GROQ_BASE_URL },
+                    apiKey = groqKey,
+                    preferredModel = provider.selectedModel,
+                    sysPrompt = sysPrompt,
+                    prompt = prompt,
+                    historyPairs = historyPairs,
+                    onPartialText = onPartialText
+                )
+            }
+            AiProviderType.OPENAI.id -> invokeOpenAiCompatibleWithAutoModel(
                 providerId = provider.providerId,
                 baseUrl = provider.endpointUrl.ifBlank { "https://api.openai.com/v1" },
                 apiKey = keyStore.getSecret(SecureKeyStore.SLOT_OPENAI_KEY),
-                model = provider.selectedModel.ifBlank { "gpt-4o-mini" },
+                preferredModel = provider.selectedModel,
                 sysPrompt = sysPrompt,
                 prompt = prompt,
                 historyPairs = historyPairs,
@@ -174,11 +188,11 @@ class AiEngine(private val keyStore: SecureKeyStore) {
                 historyPairs = historyPairs,
                 onPartialText = onPartialText
             )
-            AiProviderType.CUSTOM.id -> invokeOpenAiCompatible(
+            AiProviderType.CUSTOM.id -> invokeOpenAiCompatibleWithAutoModel(
                 providerId = provider.providerId,
                 baseUrl = provider.endpointUrl,
                 apiKey = keyStore.getSecret(SecureKeyStore.SLOT_CUSTOM_KEY),
-                model = provider.selectedModel,
+                preferredModel = provider.selectedModel,
                 sysPrompt = sysPrompt,
                 prompt = prompt,
                 historyPairs = historyPairs,
@@ -368,11 +382,77 @@ class AiEngine(private val keyStore: SecureKeyStore) {
         }
     }
 
-    private suspend fun invokeOpenAiCompatible(
+    private fun isExcludedChatModel(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        val blocked = listOf(
+            "whisper", "tts", "transcribe", "embed", "rerank", "guard",
+            "moderation", "image", "dall-e", "audio", "realtime", "sora", "babbage", "davinci"
+        )
+        return blocked.any { it in id }
+    }
+
+    private fun scoreModel(modelId: String, providerId: String, preferredModel: String): Int {
+        val id = modelId.lowercase()
+        if (preferredModel.isNotBlank() && id == preferredModel.lowercase()) return 10_000
+        var score = 0
+        if (providerId == AiProviderType.GROQ.id) {
+            if ("openai/gpt-oss-20b" in id) score += 900
+            if ("llama-3.3" in id) score += 850
+            if ("llama-3.1-8b" in id) score += 780
+            if ("gpt-oss" in id) score += 760
+            if ("qwen" in id) score += 620
+            if ("70b" in id) score += 500
+        } else {
+            if ("gpt-4o-mini" in id) score += 900
+            if ("gpt-4.1-mini" in id) score += 880
+            if ("gpt-4o" in id) score += 750
+            if ("mini" in id || "flash" in id) score += 400
+        }
+        return score
+    }
+
+    private fun discoverOpenAiCompatibleModels(
+        cleanBase: String,
+        apiKey: String,
+        providerId: String,
+        preferredModel: String
+    ): List<String> {
+        val req = Request.Builder()
+            .url("$cleanBase/models")
+            .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use emptyList()
+                val models = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id").orEmpty().trim()
+                    if (id.isNotBlank() && !isExcludedChatModel(id)) {
+                        models.add(id)
+                    }
+                }
+                models.distinct().sortedByDescending { scoreModel(it, providerId, preferredModel) }.take(5)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun isModelFailure(httpCode: Int, errMsg: String): Boolean {
+        val low = errMsg.lowercase()
+        return httpCode == 404 ||
+            "model_not_found" in low ||
+            "does not exist" in low ||
+            "decommissioned" in low ||
+            "deprecated" in low ||
+            "not found" in low && "model" in low
+    }
+
+    private suspend fun invokeOpenAiCompatibleWithAutoModel(
         providerId: String,
         baseUrl: String,
         apiKey: String,
-        model: String,
+        preferredModel: String,
         sysPrompt: String,
         prompt: String,
         historyPairs: List<Pair<String, String>>,
@@ -380,42 +460,61 @@ class AiEngine(private val keyStore: SecureKeyStore) {
     ): AiReply = withContext(Dispatchers.IO) {
         val cleanBase = validateSecureEndpoint(baseUrl)
             ?: throw IllegalArgumentException("Please enter a valid HTTPS API base URL.")
-        if (providerId == AiProviderType.OPENAI.id && apiKey.isBlank()) {
-            throw IllegalStateException("OpenAI API key is missing. Add it in Settings → AI Providers.")
+        if (providerId in setOf(AiProviderType.OPENAI.id, AiProviderType.GROQ.id) && apiKey.isBlank()) {
+            val label = if (providerId == AiProviderType.GROQ.id) "Groq" else "OpenAI"
+            throw IllegalStateException("$label API key is missing. Add it in Settings → AI Providers.")
         }
-        if (model.isBlank()) {
-            throw IllegalArgumentException("Please specify a model ID for $providerId.")
+
+        val candidates = LinkedHashSet<String>()
+        if (preferredModel.isNotBlank()) candidates.add(preferredModel.trim())
+        val discovered = discoverOpenAiCompatibleModels(cleanBase, apiKey, providerId, preferredModel)
+        candidates.addAll(discovered)
+        if (candidates.isEmpty()) {
+            if (providerId == AiProviderType.GROQ.id) candidates.add("openai/gpt-oss-20b")
+            else if (providerId == AiProviderType.OPENAI.id) candidates.add("gpt-4o-mini")
         }
-        val msgs = JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", sysPrompt))
-            historyPairs.takeLast(10).forEach { (role, text) ->
-                put(JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", text))
+        if (candidates.isEmpty()) {
+            throw IllegalStateException("Could not discover an active model from $cleanBase.")
+        }
+
+        var lastError: Exception? = null
+        for (model in candidates.take(5)) {
+            val msgs = JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", sysPrompt))
+                historyPairs.takeLast(10).forEach { (role, text) ->
+                    put(JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", text))
+                }
+                put(JSONObject().put("role", "user").put("content", prompt))
             }
-            put(JSONObject().put("role", "user").put("content", prompt))
-        }
-        val payload = JSONObject().apply {
-            put("model", model)
-            put("messages", msgs)
-        }
-        val req = Request.Builder()
-            .url("$cleanBase/chat/completions")
-            .apply {
-                if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("messages", msgs)
             }
-            .post(payload.toString().toRequestBody(jsonType))
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Provider error (HTTP ${resp.code}): ${extractErrorMessage(raw)}")
+            val req = Request.Builder()
+                .url("$cleanBase/chat/completions")
+                .apply {
+                    if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
+                }
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    val root = JSONObject(raw)
+                    val text = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    val tokens = root.optJSONObject("usage")?.optInt("total_tokens", 0)
+                        ?: ((prompt.length + text.length) / 4)
+                    onPartialText(text)
+                    return@withContext AiReply(text, providerId, model, tokens, 0L)
+                }
+                val errMsg = extractErrorMessage(raw)
+                lastError = IllegalStateException("Provider error (HTTP ${resp.code}): $errMsg")
+                if (resp.code == 401 || resp.code == 403 || !isModelFailure(resp.code, errMsg)) {
+                    throw lastError!!
+                }
             }
-            val root = JSONObject(raw)
-            val text = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-            val tokens = root.optJSONObject("usage")?.optInt("total_tokens", 0)
-                ?: ((prompt.length + text.length) / 4)
-            onPartialText(text)
-            AiReply(text, providerId, model, tokens, 0L)
         }
+        throw lastError ?: IllegalStateException("No compatible active model succeeded.")
     }
 
     private suspend fun invokeClaude(
@@ -477,10 +576,23 @@ class AiEngine(private val keyStore: SecureKeyStore) {
                         ProviderTestResult(false, "Error", "Model returned empty response.", elapsed)
                     }
                 }
+                AiProviderType.GROQ.id -> {
+                    val key = keyStore.getSecret(SecureKeyStore.SLOT_GROQ_KEY)
+                        .ifBlank { keyStore.getSecret(SecureKeyStore.SLOT_CUSTOM_KEY) }
+                    testOpenAiCompatible(
+                        providerId = AiProviderType.GROQ.id,
+                        rawBase = config.endpointUrl.ifBlank { GROQ_BASE_URL },
+                        apiKey = key,
+                        preferredModel = config.selectedModel,
+                        startMs = startMs
+                    )
+                }
                 AiProviderType.OPENAI.id -> testOpenAiCompatible(
-                    config.endpointUrl.ifBlank { "https://api.openai.com/v1" },
-                    keyStore.getSecret(SecureKeyStore.SLOT_OPENAI_KEY),
-                    startMs
+                    providerId = AiProviderType.OPENAI.id,
+                    rawBase = config.endpointUrl.ifBlank { "https://api.openai.com/v1" },
+                    apiKey = keyStore.getSecret(SecureKeyStore.SLOT_OPENAI_KEY),
+                    preferredModel = config.selectedModel,
+                    startMs = startMs
                 )
                 AiProviderType.CLAUDE.id -> testClaude(
                     keyStore.getSecret(SecureKeyStore.SLOT_CLAUDE_KEY),
@@ -488,9 +600,11 @@ class AiEngine(private val keyStore: SecureKeyStore) {
                     startMs
                 )
                 AiProviderType.CUSTOM.id -> testOpenAiCompatible(
-                    config.endpointUrl,
-                    keyStore.getSecret(SecureKeyStore.SLOT_CUSTOM_KEY),
-                    startMs
+                    providerId = AiProviderType.CUSTOM.id,
+                    rawBase = config.endpointUrl,
+                    apiKey = keyStore.getSecret(SecureKeyStore.SLOT_CUSTOM_KEY),
+                    preferredModel = config.selectedModel,
+                    startMs = startMs
                 )
                 else -> ProviderTestResult(false, "Error", "Unknown provider.", 0L)
             }
@@ -511,31 +625,35 @@ class AiEngine(private val keyStore: SecureKeyStore) {
     }
 
     private suspend fun testOpenAiCompatible(
+        providerId: String,
         rawBase: String,
         apiKey: String,
+        preferredModel: String,
         startMs: Long
     ): ProviderTestResult = withContext(Dispatchers.IO) {
         val base = validateSecureEndpoint(rawBase)
             ?: return@withContext ProviderTestResult(false, "Invalid URL", "Enter a valid HTTPS endpoint URL.", 0L)
-        val req = Request.Builder()
-            .url("$base/models")
-            .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
-            .get()
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val elapsed = System.currentTimeMillis() - startMs
-            if (resp.isSuccessful) {
-                ProviderTestResult(true, "Connected", "Connected successfully (${resp.code}) in ${elapsed}ms.", elapsed)
-            } else {
-                val label = when (resp.code) {
-                    401 -> "Invalid Key"
-                    429 -> "Quota Exceeded"
-                    else -> "HTTP ${resp.code}"
-                }
-                val err = extractErrorMessage(resp.body?.string().orEmpty())
-                ProviderTestResult(false, label, err.ifBlank { "Request failed with HTTP ${resp.code}." }, elapsed)
-            }
+        if (providerId in setOf(AiProviderType.GROQ.id, AiProviderType.OPENAI.id) && apiKey.isBlank()) {
+            return@withContext ProviderTestResult(false, "Key Required", "Add an API key first.", 0L)
         }
+        val reply = invokeOpenAiCompatibleWithAutoModel(
+            providerId = providerId,
+            baseUrl = base,
+            apiKey = apiKey,
+            preferredModel = preferredModel,
+            sysPrompt = "Reply with OK.",
+            prompt = "Ping",
+            historyPairs = emptyList(),
+            onPartialText = {}
+        )
+        val elapsed = System.currentTimeMillis() - startMs
+        ProviderTestResult(
+            success = true,
+            statusLabel = "Connected",
+            message = "Connected automatically (${reply.modelName}) in ${elapsed}ms.",
+            latencyMs = elapsed,
+            resolvedModel = reply.modelName
+        )
     }
 
     private suspend fun testClaude(apiKey: String, model: String, startMs: Long): ProviderTestResult =
@@ -708,5 +826,9 @@ class AiEngine(private val keyStore: SecureKeyStore) {
             (bitmap.height * ratio).toInt().coerceAtLeast(1),
             true
         )
+    }
+
+    companion object {
+        const val GROQ_BASE_URL = "https://api.groq.com/openai/v1"
     }
 }

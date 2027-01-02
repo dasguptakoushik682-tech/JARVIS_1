@@ -11,6 +11,8 @@ const AGENT_URL = `http://${AGENT_HOST}:${AGENT_PORT}`;
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let agentProcess: ChildProcess | null = null;
+let agentRestartTimer: NodeJS.Timeout | null = null;
+let agentRestartAttempts = 0;
 let isQuitting = false;
 let micMuted = false;
 let speakerMuted = false;
@@ -74,12 +76,29 @@ function startPythonAgent(): void {
     windowsHide: true,
   });
 
+  agentProcess.on('spawn', () => {
+    agentRestartAttempts = 0;
+  });
+
   agentProcess.on('exit', () => {
     agentProcess = null;
+    if (!isQuitting && agentRestartAttempts < 5) {
+      agentRestartAttempts += 1;
+      const delayMs = Math.min(15000, 1500 * agentRestartAttempts);
+      if (agentRestartTimer) clearTimeout(agentRestartTimer);
+      agentRestartTimer = setTimeout(() => {
+        agentRestartTimer = null;
+        if (!isQuitting) startPythonAgent();
+      }, delayMs);
+    }
   });
 }
 
 function stopPythonAgent(): void {
+  if (agentRestartTimer) {
+    clearTimeout(agentRestartTimer);
+    agentRestartTimer = null;
+  }
   if (agentProcess) {
     agentProcess.kill();
     agentProcess = null;
@@ -240,7 +259,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('jarvis:secret-set', (_event, slot: string, value: string) => {
-  if (!['gemini_key', 'openai_key', 'claude_key', 'custom_key'].includes(slot)) {
+  if (!['gemini_key', 'groq_key', 'openai_key', 'claude_key', 'custom_key'].includes(slot)) {
     throw new Error('Disallowed secret slot.');
   }
   return saveSecret(slot, value);
@@ -250,6 +269,7 @@ ipcMain.handle('jarvis:secret-status', () => {
   const all = loadSecrets();
   return {
     gemini: Boolean(all.gemini_key),
+    groq: Boolean(all.groq_key),
     openai: Boolean(all.openai_key),
     claude: Boolean(all.claude_key),
     custom: Boolean(all.custom_key),

@@ -9,7 +9,7 @@ export type JarvisThemeId =
 
 export type VoiceLanguage = 'auto' | 'en-IN' | 'hi-IN' | 'bn-IN';
 
-export type AiProviderId = 'gemini' | 'openai' | 'claude' | 'custom';
+export type AiProviderId = 'gemini' | 'groq' | 'openai' | 'claude' | 'custom';
 
 export type DevicePlatform = 'android' | 'windows' | 'web';
 
@@ -139,8 +139,6 @@ export interface JarvisPreferences {
 export interface AiProviderInfo {
   id: AiProviderId;
   displayName: string;
-  defaultModel: string;
-  models: string[];
   defaultEndpoint: string;
   requiresKey: boolean;
   description: string;
@@ -150,38 +148,37 @@ export const AI_PROVIDERS: AiProviderInfo[] = [
   {
     id: 'gemini',
     displayName: 'Google Gemini',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
     defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
     requiresKey: true,
-    description: 'Default cloud AI provider. Configured via server/native secure storage.',
+    description: 'Automatic compatible model selection via Google Gemini API.',
+  },
+  {
+    id: 'groq',
+    displayName: 'Groq',
+    defaultEndpoint: 'https://api.groq.com/openai/v1',
+    requiresKey: true,
+    description: 'Ultra-fast multilingual chat and Whisper voice transcription with auto model selection.',
   },
   {
     id: 'openai',
     displayName: 'OpenAI',
-    defaultModel: 'gpt-4o-mini',
-    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
     defaultEndpoint: 'https://api.openai.com/v1',
     requiresKey: true,
-    description: 'Optional OpenAI cloud provider.',
+    description: 'OpenAI cloud provider with automatic compatible model selection.',
   },
   {
     id: 'claude',
     displayName: 'Anthropic Claude',
-    defaultModel: 'claude-3-5-sonnet-latest',
-    models: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
     defaultEndpoint: 'https://api.anthropic.com/v1',
     requiresKey: true,
-    description: 'Optional Anthropic Claude provider.',
+    description: 'Anthropic Claude cloud provider with automatic compatible model selection.',
   },
   {
     id: 'custom',
     displayName: 'Custom HTTPS API',
-    defaultModel: 'custom-model',
-    models: ['custom-model'],
     defaultEndpoint: '',
     requiresKey: false,
-    description: 'OpenAI-compatible HTTPS endpoint (no local insecure HTTP or Ollama required).',
+    description: 'OpenAI- or Anthropic-compatible HTTPS endpoint (strictly no Ollama).',
   },
 ];
 

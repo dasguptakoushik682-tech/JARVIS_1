@@ -26,11 +26,17 @@ DEFAULT_ALLOWED_TOOLS = frozenset({
     "adjust_volume",
     "mute_volume",
     "set_brightness",
+    "get_brightness",
+    "adjust_brightness",
     "media_control",
     "youtube_control",
     "browser_open",
     "browser_search",
     "browser_tab",
+    "input_click",
+    "input_scroll",
+    "input_type",
+    "input_hotkey",
     "file_search",
     "file_open",
     "file_copy",
@@ -89,6 +95,27 @@ ALLOWED_TOOLS, SENSITIVE_TOOLS, ALLOWED_APPS = load_schema()
 
 SAFE_URL_SCHEMES = frozenset({"https", "http"})
 BLOCKED_SHELL_MARKERS = ("&&", "||", ";", "|", "`", "$(", "\n", "\r")
+SAFE_HOTKEYS = frozenset({
+    "ctrl+c",
+    "ctrl+v",
+    "ctrl+x",
+    "ctrl+z",
+    "ctrl+y",
+    "ctrl+a",
+    "ctrl+s",
+    "ctrl+f",
+    "ctrl+t",
+    "ctrl+w",
+    "ctrl+tab",
+    "ctrl+shift+tab",
+    "alt+tab",
+    "win+d",
+    "enter",
+    "escape",
+    "space",
+    "tab",
+})
+ALLOWED_CLICK_MODES = frozenset({"", "left", "right", "double", "middle"})
 
 
 @dataclass(frozen=True)
@@ -169,6 +196,35 @@ def validate_command(
         if numeric_value is None or not (5 <= int(numeric_value) <= 100):
             return ValidationResult(False, "REJECTED", "Brightness percent must be between 5 and 100.")
         return ValidationResult(True, "OK", "Valid brightness command.", numeric_value=int(numeric_value))
+
+    if clean_tool == "adjust_brightness":
+        if numeric_value is None or not (-100 <= int(numeric_value) <= 100):
+            return ValidationResult(False, "REJECTED", "Brightness delta must be between -100 and 100.")
+        return ValidationResult(True, "OK", "Valid brightness delta.", numeric_value=int(numeric_value))
+
+    if clean_tool == "input_click":
+        mode = clean_target.lower()
+        if mode not in ALLOWED_CLICK_MODES:
+            return ValidationResult(False, "REJECTED", "Click mode must be left, right, double, or middle.")
+        return ValidationResult(True, "OK", "Valid mouse click.", normalized_target=mode or "left")
+
+    if clean_tool == "input_scroll":
+        if numeric_value is None or not (-100 <= int(numeric_value) <= 100):
+            return ValidationResult(False, "REJECTED", "Scroll amount must be between -100 and 100.")
+        return ValidationResult(True, "OK", "Valid scroll command.", numeric_value=int(numeric_value))
+
+    if clean_tool == "input_type":
+        if not clean_target:
+            return ValidationResult(False, "REJECTED", "Text to type cannot be empty.")
+        if len(clean_target) > 200 or "\n" in clean_target or "\r" in clean_target:
+            return ValidationResult(False, "REJECTED", "Typed text must be single-line and under 200 characters.")
+        return ValidationResult(True, "OK", "Valid text input.", normalized_target=clean_target)
+
+    if clean_tool == "input_hotkey":
+        combo = clean_target.lower().replace(" ", "")
+        if combo not in SAFE_HOTKEYS:
+            return ValidationResult(False, "REJECTED", f"Hotkey '{clean_target}' is not in the safe allowlist.")
+        return ValidationResult(True, "OK", "Valid hotkey.", normalized_target=combo)
 
     if clean_tool in {"browser_search", "youtube_control"}:
         if any(marker in clean_target for marker in BLOCKED_SHELL_MARKERS):

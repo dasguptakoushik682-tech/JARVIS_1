@@ -471,7 +471,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 deviceController.setSystemBrightnessPercent(pct)
             }
             "ADJUST_BRIGHTNESS" -> {
-                val cur = _telemetry.value.brightnessPercent ?: 60
+                val cur = deviceController.getSystemBrightnessPercent() ?: _telemetry.value.brightnessPercent ?: 60
                 val next = (cur + (numeric ?: 15)).coerceIn(5, 100)
                 _windowBrightness.value = next / 100f
                 deviceController.setSystemBrightnessPercent(next)
@@ -906,7 +906,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun maskedKeyPreview(providerId: String): String {
         val slot = slotFor(providerId) ?: return "Managed by Firebase App Check"
-        return keyStore.maskedPreview(slot)
+        val preview = keyStore.maskedPreview(slot)
+        if (providerId == AiProviderType.GROQ.id && preview == "Not configured" && keyStore.hasSecret(SecureKeyStore.SLOT_CUSTOM_KEY)) {
+            return "Using saved Custom key (${keyStore.maskedPreview(SecureKeyStore.SLOT_CUSTOM_KEY)})"
+        }
+        return preview
     }
 
     fun setPrimaryProvider(providerId: String) {
@@ -930,6 +934,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _providerTestResults.value = _providerTestResults.value + (config.providerId to result)
             repository.upsertProvider(
                 config.copy(
+                    selectedModel = result.resolvedModel ?: config.selectedModel,
                     connectionStatus = result.statusLabel,
                     lastTestedAt = System.currentTimeMillis(),
                     lastError = if (result.success) "" else result.message
@@ -990,7 +995,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshWeather()
     }
 
+    val ttsWarning: StateFlow<String?> get() = voiceEngine.ttsWarning
+
+    fun testVoiceOutput() {
+        voiceEngine.testVoice(_prefs.value.voiceLanguage, _prefs.value.speechRate)
+    }
+
     private fun slotFor(providerId: String): String? = when (providerId) {
+        AiProviderType.GROQ.id -> SecureKeyStore.SLOT_GROQ_KEY
         AiProviderType.OPENAI.id -> SecureKeyStore.SLOT_OPENAI_KEY
         AiProviderType.CLAUDE.id -> SecureKeyStore.SLOT_CLAUDE_KEY
         AiProviderType.CUSTOM.id -> SecureKeyStore.SLOT_CUSTOM_KEY

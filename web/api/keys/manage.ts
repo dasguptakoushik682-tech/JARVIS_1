@@ -10,22 +10,22 @@ import {
   type MinimalReq,
   type MinimalRes,
 } from '../_lib/firebaseAdmin.js';
-import type { CustomProtocol, ProviderId } from '../_lib/providers.js';
+import { isGroqEndpoint } from '../_lib/modelDiscovery.js';
+import {
+  GROQ_BASE_URL,
+  invokeWithAutoModel,
+  type CustomProtocol,
+  type ProviderId,
+} from '../_lib/providers.js';
 import { assertSafeCustomEndpoint } from '../_lib/urlGuard.js';
 
-const VALID_PROVIDERS: ReadonlySet<ProviderId> = new Set(['gemini', 'openai', 'claude', 'custom']);
-const DEFAULT_MODELS: Record<ProviderId, string> = {
-  gemini: 'gemini-2.5-flash',
-  openai: 'gpt-4o-mini',
-  claude: 'claude-3-5-sonnet-latest',
-  custom: 'custom-model',
-};
+const ALL_PROVIDERS: ProviderId[] = ['gemini', 'groq', 'openai', 'claude', 'custom'];
+const VALID_PROVIDERS: ReadonlySet<ProviderId> = new Set(ALL_PROVIDERS);
 
 interface ManageBody {
   action?: 'save' | 'replace' | 'delete' | 'activate';
   provider?: ProviderId;
   apiKey?: string;
-  model?: string;
   customName?: string;
   customEndpoint?: string;
   customProtocol?: CustomProtocol;
@@ -35,6 +35,7 @@ interface ManageBody {
 function getServerEnvFallbackMap(): Record<ProviderId, boolean> {
   return {
     gemini: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    groq: Boolean((process.env.GROQ_API_KEY || '').trim()),
     openai: Boolean((process.env.OPENAI_API_KEY || '').trim()),
     claude: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
     custom: Boolean((process.env.CUSTOM_AI_BASE_URL || '').trim()),
@@ -78,25 +79,50 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
     if (req.method === 'GET') {
       const [credsSnap, settingsSnap] = await Promise.all([credsCol.get(), settingsRef.get()]);
       const settings = settingsSnap.data() || {};
-      const activeProvider: ProviderId = VALID_PROVIDERS.has(settings.activeProvider)
-        ? settings.activeProvider
-        : 'gemini';
       const byProvider = new Map<string, Record<string, unknown>>();
       credsSnap.forEach((docSnap) => {
         byProvider.set(docSnap.id, docSnap.data() as Record<string, unknown>);
       });
       const envFallbacks = getServerEnvFallbackMap();
 
-      const providers = (['gemini', 'openai', 'claude', 'custom'] as ProviderId[]).map((id) => {
-        const doc = byProvider.get(id);
+      const customDoc = byProvider.get('custom');
+      const customIsGroq =
+        Boolean(customDoc?.encrypted) &&
+        typeof customDoc?.customEndpoint === 'string' &&
+        isGroqEndpoint(customDoc.customEndpoint);
+
+      const savedActive = settings.activeProvider;
+      let activeProvider: ProviderId;
+      if (typeof savedActive === 'string' && VALID_PROVIDERS.has(savedActive as ProviderId)) {
+        // Respect existing active Groq-via-custom seamlessly without deleting anything.
+        activeProvider = savedActive === 'custom' && customIsGroq ? 'groq' : (savedActive as ProviderId);
+      } else if (byProvider.get('groq')?.encrypted || customIsGroq || envFallbacks.groq) {
+        activeProvider = 'groq';
+      } else {
+        activeProvider = 'gemini';
+      }
+
+      const providers = ALL_PROVIDERS.map((id) => {
+        let doc = byProvider.get(id);
+        let inheritedFromCustom = false;
+        if (id === 'groq' && !doc?.encrypted && customIsGroq && customDoc) {
+          doc = customDoc;
+          inheritedFromCustom = true;
+        }
         return {
           provider: id,
           configured: Boolean(doc?.encrypted),
+          inheritedFromCustom,
           serverFallbackAvailable: envFallbacks[id],
           maskedKey: typeof doc?.maskedKey === 'string' ? doc.maskedKey : '',
-          model: typeof doc?.model === 'string' && doc.model ? doc.model : DEFAULT_MODELS[id],
+          autoModel: typeof doc?.model === 'string' ? doc.model : '',
           customName: typeof doc?.customName === 'string' ? doc.customName : '',
-          customEndpoint: typeof doc?.customEndpoint === 'string' ? doc.customEndpoint : '',
+          customEndpoint:
+            id === 'groq'
+              ? GROQ_BASE_URL
+              : typeof doc?.customEndpoint === 'string'
+                ? doc.customEndpoint
+                : '',
           customProtocol:
             doc?.customProtocol === 'anthropic_compatible' ? 'anthropic_compatible' : 'openai_compatible',
           lastTestAt: typeof doc?.lastTestAt === 'string' ? doc.lastTestAt : '',
@@ -120,10 +146,11 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
     const provider = body.provider;
 
     if (!provider || !VALID_PROVIDERS.has(provider)) {
-      return res.status(400).json({ error: 'Valid provider is required (gemini, openai, claude, custom).' });
+      return res.status(400).json({ error: 'Valid provider is required (gemini, groq, openai, claude, custom).' });
     }
 
     if (action === 'activate') {
+      // Preserve legacy Groq-in-custom by mapping to 'groq' while keeping the credential document untouched.
       await settingsRef.set(
         {
           activeProvider: provider,
@@ -138,9 +165,16 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
       await credsCol.doc(provider).delete();
       const settingsSnap = await settingsRef.get();
       if (settingsSnap.data()?.activeProvider === provider) {
-        // Default safely back to Gemini when removing the active provider.
+        // Choose another configured provider before falling back to Gemini.
+        const remaining = await credsCol.get();
+        let nextActive: ProviderId = 'gemini';
+        remaining.forEach((d) => {
+          if (d.data()?.encrypted && VALID_PROVIDERS.has(d.id as ProviderId) && nextActive === 'gemini') {
+            nextActive = d.id as ProviderId;
+          }
+        });
         await settingsRef.set(
-          { activeProvider: 'gemini', updatedAt: FieldValue.serverTimestamp() },
+          { activeProvider: nextActive, updatedAt: FieldValue.serverTimestamp() },
           { merge: true }
         );
       }
@@ -156,9 +190,8 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
         return res.status(400).json({ error: 'API key exceeds maximum supported length.' });
       }
 
-      const model = (body.model || DEFAULT_MODELS[provider]).trim().slice(0, 120);
-      let safeEndpoint = '';
-      let customName = '';
+      let safeEndpoint = provider === 'groq' ? GROQ_BASE_URL : '';
+      let customName = provider === 'groq' ? 'Groq' : '';
       let customProtocol: CustomProtocol = 'openai_compatible';
 
       if (provider === 'custom') {
@@ -174,6 +207,17 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
           body.customProtocol === 'anthropic_compatible' ? 'anthropic_compatible' : 'openai_compatible';
       }
 
+      // Auto-discover & verify a compatible model on save (never requires manual model input).
+      const probe = await invokeWithAutoModel({
+        provider,
+        apiKey: rawKey,
+        customEndpoint: safeEndpoint,
+        customProtocol,
+        systemPrompt: 'Verification probe.',
+        messages: [{ role: 'user', content: 'Reply with OK' }],
+        timeoutMs: 15000,
+      });
+
       const encrypted = encryptSecret(rawKey);
       const maskedKey = maskApiKey(rawKey);
       const nowIso = new Date().toISOString();
@@ -183,12 +227,13 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
           provider,
           encrypted,
           maskedKey,
-          model,
+          model: probe.model || '',
           customName,
           customEndpoint: safeEndpoint,
           customProtocol,
-          lastTestStatus: 'saved_untested',
-          lastError: '',
+          lastTestAt: nowIso,
+          lastTestStatus: probe.ok ? 'connected' : probe.errorCode || 'saved_unverified',
+          lastError: probe.ok ? '' : probe.errorMessage || '',
           updatedAtIso: nowIso,
           updatedAt: FieldValue.serverTimestamp(),
         },
@@ -209,7 +254,9 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
         ok: true,
         provider,
         maskedKey,
-        model,
+        autoModel: probe.model || '',
+        verified: probe.ok,
+        warning: probe.ok ? undefined : probe.errorMessage,
         customEndpoint: safeEndpoint,
         activated: body.activate !== false,
       });

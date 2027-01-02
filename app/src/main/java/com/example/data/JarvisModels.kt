@@ -50,6 +50,7 @@ enum class VoiceLanguage(val code: String, val bcp47: String, val label: String)
 
 enum class AiProviderType(val id: String, val displayName: String, val requiresKey: Boolean) {
     GEMINI("gemini", "Google Gemini", false),
+    GROQ("groq", "Groq", true),
     OPENAI("openai", "OpenAI", true),
     CLAUDE("claude", "Anthropic Claude", true),
     CUSTOM("custom", "Custom API", false)
@@ -203,7 +204,8 @@ data class ProviderTestResult(
     val success: Boolean,
     val statusLabel: String,
     val message: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val resolvedModel: String? = null
 )
 
 data class WindowsStatus(

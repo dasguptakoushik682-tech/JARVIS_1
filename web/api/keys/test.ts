@@ -9,14 +9,19 @@ import {
   type MinimalReq,
   type MinimalRes,
 } from '../_lib/firebaseAdmin.js';
-import { invokeProvider, type CustomProtocol, type ProviderId } from '../_lib/providers.js';
+import { isGroqEndpoint } from '../_lib/modelDiscovery.js';
+import {
+  GROQ_BASE_URL,
+  invokeWithAutoModel,
+  type CustomProtocol,
+  type ProviderId,
+} from '../_lib/providers.js';
 
-const VALID_PROVIDERS: ReadonlySet<ProviderId> = new Set(['gemini', 'openai', 'claude', 'custom']);
+const VALID_PROVIDERS: ReadonlySet<ProviderId> = new Set(['gemini', 'groq', 'openai', 'claude', 'custom']);
 
 interface TestBody {
   provider?: ProviderId;
   apiKey?: string;
-  model?: string;
   customEndpoint?: string;
   customProtocol?: CustomProtocol;
   useSavedKey?: boolean;
@@ -46,11 +51,12 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
   }
 
   let apiKey = (body.apiKey || '').trim();
-  let model = (body.model || '').trim();
-  let customEndpoint = (body.customEndpoint || '').trim();
+  let savedModel = '';
+  let customEndpoint = provider === 'groq' ? GROQ_BASE_URL : (body.customEndpoint || '').trim();
   let customProtocol: CustomProtocol =
     body.customProtocol === 'anthropic_compatible' ? 'anthropic_compatible' : 'openai_compatible';
   let testedSavedKey = false;
+  let docIdToUpdate: ProviderId = provider;
 
   if (!apiKey || body.useSavedKey) {
     if (!isEncryptionConfigured()) {
@@ -61,8 +67,24 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
       });
     }
     const db = getAdminFirestore();
-    const docSnap = await db.collection('users').doc(uid).collection('aiCredentials').doc(provider).get();
-    const doc = docSnap.data();
+    const credsCol = db.collection('users').doc(uid).collection('aiCredentials');
+    let docSnap = await credsCol.doc(provider).get();
+    let doc = docSnap.data();
+
+    // Seamlessly test preserved legacy Groq key saved under 'custom'
+    if (provider === 'groq' && !doc?.encrypted) {
+      const customSnap = await credsCol.doc('custom').get();
+      const customDoc = customSnap.data();
+      if (
+        customDoc?.encrypted &&
+        typeof customDoc.customEndpoint === 'string' &&
+        isGroqEndpoint(customDoc.customEndpoint)
+      ) {
+        doc = customDoc;
+        docIdToUpdate = 'custom';
+      }
+    }
+
     if (!doc?.encrypted) {
       return res.status(400).json({
         ok: false,
@@ -80,45 +102,48 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
         message: 'Stored credential could not be decrypted with the current server encryption key.',
       });
     }
-    if (!model && typeof doc.model === 'string') model = doc.model;
-    if (!customEndpoint && typeof doc.customEndpoint === 'string') customEndpoint = doc.customEndpoint;
+    if (typeof doc.model === 'string') savedModel = doc.model;
+    if (provider !== 'groq' && !customEndpoint && typeof doc.customEndpoint === 'string') {
+      customEndpoint = doc.customEndpoint;
+    }
     if (doc.customProtocol === 'anthropic_compatible') customProtocol = 'anthropic_compatible';
   }
 
-  const result = await invokeProvider({
+  const result = await invokeWithAutoModel({
     provider,
     apiKey,
-    model,
+    savedModel,
     customEndpoint,
     customProtocol,
     systemPrompt: 'Connection verification probe.',
     messages: [{ role: 'user', content: 'Reply with exactly: JARVIS OK' }],
-    timeoutMs: 15000,
+    timeoutMs: 18000,
   });
 
   if (testedSavedKey) {
     const db = getAdminFirestore();
+    const patch: Record<string, unknown> = {
+      lastTestAt: new Date().toISOString(),
+      lastTestStatus: result.ok ? 'connected' : result.errorCode || 'error',
+      lastError: result.ok ? '' : result.errorMessage || 'Connection failed.',
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (result.ok && result.model) {
+      patch.model = result.model;
+    }
     await db
       .collection('users')
       .doc(uid)
       .collection('aiCredentials')
-      .doc(provider)
-      .set(
-        {
-          lastTestAt: new Date().toISOString(),
-          lastTestStatus: result.ok ? 'connected' : result.errorCode || 'error',
-          lastError: result.ok ? '' : result.errorMessage || 'Connection failed.',
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      .doc(docIdToUpdate)
+      .set(patch, { merge: true });
   }
 
   if (!result.ok) {
     return res.status(200).json({
       ok: false,
       provider,
-      model: result.model,
+      autoModel: result.model,
       latencyMs: result.latencyMs,
       errorCode: result.errorCode || 'provider_unavailable',
       message: result.errorMessage || 'Connection test failed.',
@@ -128,8 +153,9 @@ export default async function handler(req: MinimalReq, res: MinimalRes) {
   return res.status(200).json({
     ok: true,
     provider,
-    model: result.model,
+    autoModel: result.model,
+    discoveredCount: result.discoveredCount,
     latencyMs: result.latencyMs,
-    message: `Connection successful (${result.latencyMs}ms).`,
+    message: `Connected automatically in ${result.latencyMs}ms.`,
   });
 }

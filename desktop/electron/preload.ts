@@ -11,8 +11,8 @@ export interface JarvisDesktopBridge {
     confirmed?: boolean;
   }) => Promise<Record<string, unknown>>;
   agentSafety: (payload: { paused?: boolean; allowScreenCapture?: boolean }) => Promise<Record<string, unknown>>;
-  setSecret: (slot: 'gemini_key' | 'openai_key' | 'claude_key' | 'custom_key', value: string) => Promise<boolean>;
-  getSecretStatus: () => Promise<{ gemini: boolean; openai: boolean; claude: boolean; custom: boolean; dpapiAvailable: boolean }>;
+  setSecret: (slot: 'gemini_key' | 'groq_key' | 'openai_key' | 'claude_key' | 'custom_key', value: string) => Promise<boolean>;
+  getSecretStatus: () => Promise<{ gemini: boolean; groq: boolean; openai: boolean; claude: boolean; custom: boolean; dpapiAvailable: boolean }>;
   getAutoStart: () => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<boolean>;
   quit: () => Promise<void>;

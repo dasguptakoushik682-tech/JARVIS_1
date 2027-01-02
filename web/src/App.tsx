@@ -55,6 +55,7 @@ import {
   type VoiceLanguage,
   type WeatherSnapshot,
 } from './shared/types';
+import { buildTimeGreeting, detectTextLanguage, parseMultilingualIntent } from './shared/intentParser';
 import { THEME_OPTIONS, resolveJarvisPalette } from './shared/themes';
 import { AiCore } from './components/AiCore';
 import { ApiKeyManager } from './components/ApiKeyManager';
@@ -91,13 +92,36 @@ import {
   syncSafePreferences,
 } from './services/firebase';
 import { fetchMarkets, fetchWeather } from './services/weatherMarket';
-import { isSpeechRecognitionSupported, speakBrowserText, startBrowserListening, stopBrowserSpeech } from './services/voice';
+import {
+  isMediaRecorderSupported,
+  isSpeechRecognitionSupported,
+  listMicrophones,
+  listSpeechVoices,
+  speakBrowserText,
+  startBrowserListening,
+  startCloudWhisperRecording,
+  stopBrowserSpeech,
+  type MicDevice,
+  type VoiceOption,
+} from './services/voice';
 
 type NavTab = 'home' | 'apps' | 'media' | 'web' | 'files' | 'market' | 'weather' | 'settings';
 type SettingsSubTab = 'keys' | 'memory' | 'devices' | 'appearance';
 
-function localGreeting(owner: string): string {
+function shortGreeting(owner: string, lang: VoiceLanguage): string {
   const h = new Date().getHours();
+  if (lang === 'bn-IN') {
+    if (h >= 5 && h < 12) return `সুপ্রভাত, ${owner}`;
+    if (h >= 12 && h < 17) return `শুভ অপরাহ্ণ, ${owner}`;
+    if (h >= 17 && h < 21) return `শুভ সন্ধ্যা, ${owner}`;
+    return `শুভ রাত্রি, ${owner}`;
+  }
+  if (lang === 'hi-IN') {
+    if (h >= 5 && h < 12) return `सुप्रभात, ${owner}`;
+    if (h >= 12 && h < 17) return `शुभ दोपहर, ${owner}`;
+    if (h >= 17 && h < 21) return `शुभ संध्या, ${owner}`;
+    return `शुभ रात्रि, ${owner}`;
+  }
   if (h >= 5 && h < 12) return `Good morning, ${owner}`;
   if (h >= 12 && h < 17) return `Good afternoon, ${owner}`;
   if (h >= 17 && h < 21) return `Good evening, ${owner}`;
@@ -121,9 +145,24 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [ttsVolume, setTtsVolume] = useState(1.0);
+  const [preferredVoiceURI, setPreferredVoiceURI] = useState('');
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [useCloudStt, setUseCloudStt] = useState(true);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [mics, setMics] = useState<MicDevice[]>([]);
+  const [voiceWarning, setVoiceWarning] = useState('');
+  const [mediaContextActive, setMediaContextActive] = useState(false);
+
   const [listening, setListening] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const stopListenRef = useRef<(() => void) | null>(null);
+  const whisperSessionRef = useRef<{
+    stopAndTranscribe: () => Promise<{ ok: boolean; text: string; language?: string; error?: string }>;
+  } | null>(null);
+  const isSpeakingRef = useRef(false);
+  const greetedRef = useRef(false);
 
   const [prompt, setPrompt] = useState('');
   const [localMessages, setLocalMessages] = useState<ChatMessageItem[]>([]);
@@ -141,7 +180,8 @@ export default function App() {
   const [markets, setMarkets] = useState<MarketQuote[]>([]);
   const [marketUpdated, setMarketUpdated] = useState('');
 
-  const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
+  // Track active provider synced from the server vault (null until loaded so we never force Gemini!).
+  const [vaultActiveProvider, setVaultActiveProvider] = useState<AiProviderId | null>(null);
   const [memKey, setMemKey] = useState('');
   const [memVal, setMemVal] = useState('');
   const [remoteStatus, setRemoteStatus] = useState('');
@@ -151,6 +191,8 @@ export default function App() {
   const recentCommands = user ? cloudCommands : localCommands;
   const windowsDevices = devices.filter((d) => d.platform === 'windows' && d.paired);
   const windowsOnline = windowsDevices.some((d) => d.status === 'online');
+  const displayProviderLabel = (vaultActiveProvider || prefs.defaultAiProvider || 'AUTO').toUpperCase();
+
   const topIndices = useMemo(() => {
     const wanted = ['NIFTY 50', 'SENSEX', 'BANK NIFTY'];
     const found = wanted.map((n) => markets.find((q) => q.name.toUpperCase() === n)).filter(Boolean) as MarketQuote[];
@@ -162,11 +204,22 @@ export default function App() {
     if (!isOnline) list.push('Browser is offline — live AI, weather, and market feeds are paused.');
     if (!user) list.push('Sign in with Google to sync memory, commands, and your encrypted AI API keys.');
     if (user && windowsDevices.length === 0) list.push('No Windows 11 PC paired yet. PC hardware telemetry is unavailable.');
+    if (voiceWarning) list.push(voiceWarning);
     if (remoteStatus) list.push(remoteStatus);
     const awaiting = remoteCommands.filter((c) => c.status === 'awaiting_confirmation').length;
     if (awaiting > 0) list.push(`${awaiting} sensitive remote action(s) awaiting confirmation on Windows.`);
     return list;
-  }, [isOnline, user, windowsDevices.length, remoteStatus, remoteCommands]);
+  }, [isOnline, user, windowsDevices.length, voiceWarning, remoteStatus, remoteCommands]);
+
+  // Populate real installed TTS voices and microphones
+  useEffect(() => {
+    const refreshVoices = () => setVoices(listSpeechVoices());
+    refreshVoices();
+    if (typeof window.speechSynthesis !== 'undefined') {
+      window.speechSynthesis.onvoiceschanged = refreshVoices;
+    }
+    void listMicrophones().then(setMics);
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => setShowWelcome(false), prefs.welcomeAnimationEnabled ? 1500 : 0);
@@ -196,6 +249,8 @@ export default function App() {
       setUser(u);
       if (u) {
         void registerWebDevice(u.uid);
+      } else {
+        setVaultActiveProvider(null);
       }
     });
     return unsub;
@@ -243,7 +298,7 @@ export default function App() {
         }
       }
     } catch {
-      // Running locally without /api/markets route — keep honest base quotes
+      // Running locally without /api/markets — keep honest base quotes
     }
     setMarkets(base);
     setMarketUpdated(new Date().toLocaleTimeString());
@@ -278,6 +333,63 @@ export default function App() {
     [user]
   );
 
+  // Centralized multilingual TTS with self-echo guard & honest missing-voice warning
+  const speakText = useCallback(
+    (text: string, overrideLang?: 'en-IN' | 'hi-IN' | 'bn-IN', force = false) => {
+      if ((!autoSpeak && !force) || speakerMuted) return;
+      const targetLang =
+        overrideLang ||
+        (prefs.voiceLanguage === 'auto' ? detectTextLanguage(text) : prefs.voiceLanguage);
+
+      // Stop mic before speaking so JARVIS never transcribes its own voice!
+      if (listening) {
+        stopListenRef.current?.();
+        setListening(false);
+      }
+
+      const result = speakBrowserText(text, targetLang, {
+        rate: prefs.speechRate,
+        volume: ttsVolume,
+        muted: speakerMuted,
+        preferredVoiceURI,
+        onStart: () => {
+          isSpeakingRef.current = true;
+          setCoreState('speaking');
+        },
+        onEnd: () => {
+          isSpeakingRef.current = false;
+          setCoreState(paused ? 'muted' : 'idle');
+          // Continuous conversation mode: re-arm listener after speaking only if enabled and unmuted
+          if (prefs.continuousMode && !paused && !micMuted && isSpeechRecognitionSupported()) {
+            setTimeout(() => {
+              if (!isSpeakingRef.current && !paused && !micMuted) {
+                startBrowserMic();
+              }
+            }, 350);
+          }
+        },
+      });
+
+      if (result.warning) {
+        setVoiceWarning(result.warning);
+        setCoreState(paused ? 'muted' : 'idle');
+      } else {
+        setVoiceWarning('');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [autoSpeak, speakerMuted, prefs.voiceLanguage, prefs.speechRate, prefs.continuousMode, ttsVolume, preferredVoiceURI, listening, paused, micMuted]
+  );
+
+  // Automatic time-based greeting once per launch when enabled (never repeats on rerender)
+  useEffect(() => {
+    if (showWelcome || greetedRef.current || !prefs.voiceGreetingEnabled || speakerMuted) return;
+    greetedRef.current = true;
+    const lang = prefs.voiceLanguage === 'auto' ? 'en-IN' : prefs.voiceLanguage;
+    const greeting = buildTimeGreeting(prefs.ownerName, lang);
+    speakText(greeting, lang, true);
+  }, [showWelcome, prefs.voiceGreetingEnabled, prefs.voiceLanguage, prefs.ownerName, speakerMuted, speakText]);
+
   function updatePref<K extends keyof JarvisPreferences>(key: K, value: JarvisPreferences[K]) {
     setPrefs((prev) => {
       const next = { ...prev, [key]: value };
@@ -296,6 +408,58 @@ export default function App() {
     } catch {
       setRemoteStatus('Fullscreen mode is blocked by your browser.');
     }
+  }
+
+  async function dispatchRemote(toolName: AllowedRemoteTool, target: string, numericValue?: number): Promise<string> {
+    if (!user) {
+      const msg = 'Sign in with Google to queue authenticated commands for your Windows 11 companion.';
+      setRemoteStatus(msg);
+      logCommand(`${toolName} ${target}`.trim(), toolName, 'blocked', msg);
+      return msg;
+    }
+    if (!selectedDeviceId) {
+      const msg = 'No paired Windows 11 PC selected yet. Launch JARVIS Desktop on Windows and sign in to enable PC automation.';
+      setRemoteStatus(msg);
+      logCommand(`${toolName} ${target}`.trim(), toolName, 'unpaired', msg);
+      return msg;
+    }
+    const sensitive = SENSITIVE_TOOLS.has(toolName);
+    await sendRemoteCommandRequest(user.uid, selectedDeviceId, toolName, target, numericValue);
+    const msg = sensitive
+      ? `Queued '${toolName}' — confirm on your Windows 11 PC before execution.`
+      : `Queued '${toolName}' on ${selectedDeviceId}.`;
+    setRemoteStatus(msg);
+    logCommand(`${toolName} ${target}`.trim(), toolName, sensitive ? 'confirm' : 'queued', msg);
+    return msg;
+  }
+
+  function speakBriefing() {
+    const lang = prefs.voiceLanguage === 'auto' ? 'en-IN' : prefs.voiceLanguage;
+    const greeting = buildTimeGreeting(prefs.ownerName, lang);
+    const weatherPart = weather
+      ? `Current weather in ${weather.locationName.split(',')[0]} is ${weather.temperatureC.toFixed(0)} degrees Celsius and ${weather.condition}, with ${weather.rainProbPercent} percent rain chance.`
+      : 'Live weather data is currently unavailable.';
+    const firstMarket = topIndices.find((m) => m.available && m.price != null);
+    const marketPart = firstMarket
+      ? `${firstMarket.name} is at ${firstMarket.price?.toFixed(0)} (${firstMarket.changePercent?.toFixed(2) ?? '0'} percent).`
+      : 'Market quotes are delayed or unavailable.';
+    const reminderPart =
+      memories.length > 0 ? `You have ${memories.length} saved memories and reminders.` : '';
+    const text = `${greeting} ${weatherPart} ${marketPart} ${reminderPart}`.trim();
+    logCommand('Speak daily briefing', 'briefing', 'spoken', text.slice(0, 200));
+    speakText(text, lang, true);
+  }
+
+  async function appendAssistantNote(text: string, label: string, tag: string, speakLang?: 'en-IN' | 'hi-IN' | 'bn-IN') {
+    if (user) {
+      await appendCloudMessage(user.uid, 'assistant', text, label, tag);
+    } else {
+      setLocalMessages((prev) => [
+        ...prev,
+        { id: `a_${Date.now()}`, userId: 'local', role: 'assistant', content: text, providerLabel: label, statusTag: tag },
+      ]);
+    }
+    speakText(text, speakLang);
   }
 
   async function sendChat(text: string) {
@@ -317,7 +481,78 @@ export default function App() {
       setLocalMessages((prev) => [...prev, userMsg]);
     }
 
+    // Step 1: Check structured multilingual command intents first (EN / HI / BN)
+    const intent = parseMultilingualIntent(clean, mediaContextActive);
+    if (intent) {
+      if (intent.toolName === 'switch_language' && intent.languageHint) {
+        updatePref('voiceLanguage', intent.languageHint);
+        const ack =
+          intent.languageHint === 'bn-IN'
+            ? 'অবশ্যই, এখন থেকে আমি বাংলায় কথা বলবো। বলুন, আপনাকে কীভাবে সাহায্য করতে পারি?'
+            : intent.languageHint === 'hi-IN'
+              ? 'ज़रूर, अब मैं आपसे हिंदी में बात करूँगा। बताइए, मैं आपकी क्या मदद कर सकता हूँ?'
+              : 'Sure, I will respond in English now. How can I help you?';
+        await appendAssistantNote(ack, 'LANGUAGE', 'UPDATED', intent.languageHint === 'auto' ? 'en-IN' : intent.languageHint);
+        logCommand(clean, 'switch_language', 'ok', `Switched to ${intent.languageHint}`);
+        return;
+      }
+
+      if (intent.toolName === 'daily_briefing') {
+        speakBriefing();
+        return;
+      }
+
+      if (intent.toolName === 'youtube_control') {
+        setMediaContextActive(true);
+        if (intent.target === 'open') {
+          window.open('https://www.youtube.com', '_blank', 'noopener,noreferrer');
+          const msg = selectedDeviceId
+            ? await dispatchRemote('youtube_control', 'open')
+            : 'Opened YouTube in a new browser tab.';
+          await appendAssistantNote(msg, 'YOUTUBE', 'OPENED');
+          return;
+        }
+        if (intent.target.startsWith('search:')) {
+          const q = intent.target.slice(7);
+          window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
+          const msg = selectedDeviceId
+            ? await dispatchRemote('youtube_control', intent.target)
+            : `Opened YouTube search for "${q}".`;
+          await appendAssistantNote(msg, 'YOUTUBE', 'SEARCHED');
+          return;
+        }
+        const msg = await dispatchRemote('youtube_control', intent.target);
+        await appendAssistantNote(msg, 'YOUTUBE', selectedDeviceId ? 'QUEUED' : 'COMPANION NEEDED');
+        return;
+      }
+
+      if (intent.toolName === 'browser_open') {
+        window.open(intent.target, '_blank', 'noopener,noreferrer');
+        logCommand(clean, 'browser_open', 'opened', intent.target);
+        await appendAssistantNote(`Opened ${intent.target}.`, 'BROWSER', 'OPENED');
+        return;
+      }
+
+      if (intent.toolName === 'browser_search') {
+        window.open(`https://www.google.com/search?q=${encodeURIComponent(intent.target)}`, '_blank', 'noopener,noreferrer');
+        logCommand(clean, 'browser_search', 'opened', intent.target);
+        await appendAssistantNote(`Searching the web for "${intent.target}".`, 'BROWSER', 'SEARCHED');
+        return;
+      }
+
+      if (intent.toolName !== 'greeting' && intent.toolName !== 'switch_language') {
+        setCoreState('executing');
+        const msg = await dispatchRemote(intent.toolName, intent.target, intent.numericValue);
+        await appendAssistantNote(msg, 'AUTOMATION', selectedDeviceId ? 'QUEUED' : 'PC OFFLINE');
+        setCoreState(selectedDeviceId ? 'success' : 'idle');
+        setTimeout(() => setCoreState(paused ? 'muted' : 'idle'), 1200);
+        return;
+      }
+    }
+
+    // Step 2: Normal conversation → ALWAYS route to server's saved ACTIVE provider (never hardcode Gemini!)
     setCoreState('thinking');
+    const detectedLang = prefs.voiceLanguage === 'auto' ? detectTextLanguage(clean) : prefs.voiceLanguage;
     try {
       const idToken = user ? await getCurrentIdToken() : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -326,10 +561,9 @@ export default function App() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          provider: prefs.defaultAiProvider,
-          model: selectedModel,
+          // Intentionally omit `provider` & `model` so the server ALWAYS uses the user's active saved provider (e.g. Groq) + auto-selected model!
           ownerName: prefs.ownerName,
-          language: prefs.voiceLanguage,
+          language: detectedLang,
           memorySummary: memories.slice(0, 12).map((m) => `- ${m.memoryKey}: ${m.memoryValue}`).join('\n'),
           messages: [...messages.slice(-10), userMsg].map((m) => ({ role: m.role, content: m.content })),
         }),
@@ -337,16 +571,18 @@ export default function App() {
       const data = (await res.json()) as {
         text?: string;
         error?: string;
-        provider?: string;
-        model?: string;
+        provider?: AiProviderId;
         keySource?: string;
       };
       const replyText = res.ok
         ? data.text || 'Empty response.'
-        : data.error || 'AI request failed. Open Settings → MY AI API KEYS to save and test your key.';
+        : data.error || 'AI request failed. Check your active provider under Settings → MY AI API KEYS.';
+      if (res.ok && data.provider) {
+        setVaultActiveProvider(data.provider);
+      }
       const sourceTag = data.keySource === 'user_vault' ? 'VAULT' : 'FALLBACK';
       const label = res.ok
-        ? `${(data.provider || prefs.defaultAiProvider).toUpperCase()} • ${data.model || selectedModel} • ${sourceTag}`
+        ? `${(data.provider || 'AI').toUpperCase()} • AUTO • ${sourceTag}`
         : 'CONFIG REQUIRED';
       const tag = res.ok ? 'SUCCESS' : 'UNAVAILABLE';
       if (user) {
@@ -357,20 +593,17 @@ export default function App() {
           { id: `a_${Date.now()}`, userId: 'local', role: 'assistant', content: replyText, providerLabel: label, statusTag: tag },
         ]);
       }
-      logCommand(clean, 'ai_chat', res.ok ? 'success' : 'error', res.ok ? `${label}` : replyText.slice(0, 160));
+      logCommand(clean, 'ai_chat', res.ok ? 'success' : 'error', res.ok ? label : replyText.slice(0, 160));
       if (res.ok) {
         setCoreState('success');
-        setTimeout(() => {
-          setCoreState('speaking');
-          speakBrowserText(replyText, prefs.voiceLanguage, prefs.speechRate, speakerMuted);
-          setTimeout(() => setCoreState(paused ? 'muted' : 'idle'), 1800);
-        }, 500);
+        const replyLang = detectTextLanguage(replyText);
+        setTimeout(() => speakText(replyText, replyLang), 350);
       } else {
         setCoreState('error');
       }
     } catch {
       const msg =
-        'The /api/ai/chat endpoint is unavailable in this preview. Deploy to Vercel and add your key under Settings → MY AI API KEYS.';
+        'The /api/ai/chat endpoint is unreachable in this preview. Deploy to Vercel to use your active encrypted provider (Groq, Gemini, OpenAI, Claude, or Custom).';
       if (user) {
         await appendCloudMessage(user.uid, 'assistant', msg, 'PROXY OFFLINE', 'OFFLINE');
       } else {
@@ -384,19 +617,14 @@ export default function App() {
     }
   }
 
-  function toggleVoice() {
-    if (listening) {
-      stopListenRef.current?.();
-      setListening(false);
-      setCoreState('idle');
-      return;
-    }
-    if (micMuted || paused) return;
+  function startBrowserMic() {
     if (!isSpeechRecognitionSupported()) {
-      setRemoteStatus('Browser speech recognition is unavailable here. Use the command input below.');
+      setVoiceWarning('Browser speech recognition is unavailable here. Enable Cloud Whisper STT with your Groq/OpenAI key.');
       return;
     }
+    stopBrowserSpeech();
     setListening(true);
+    setVoiceWarning('');
     setCoreState('listening');
     stopListenRef.current = startBrowserListening(
       prefs.voiceLanguage,
@@ -411,57 +639,70 @@ export default function App() {
       (err) => {
         setListening(false);
         setCoreState('error');
-        setRemoteStatus(err);
+        setVoiceWarning(err);
       },
       () => {
         setListening(false);
-        if (!paused) setCoreState('idle');
+        if (!isSpeakingRef.current && !paused) setCoreState('idle');
       }
     );
   }
 
-  async function dispatchRemote(toolName: AllowedRemoteTool, target: string, numericValue?: number) {
-    if (!user) {
-      const msg = 'Sign in with Google to queue authenticated remote commands.';
-      setRemoteStatus(msg);
-      logCommand(`${toolName} ${target}`, toolName, 'blocked', msg);
+  async function toggleVoice() {
+    if (listening) {
+      if (whisperSessionRef.current) {
+        const session = whisperSessionRef.current;
+        whisperSessionRef.current = null;
+        setListening(false);
+        setCoreState('thinking');
+        const res = await session.stopAndTranscribe();
+        if (!res.ok) {
+          setVoiceWarning(res.error || 'Voice transcription failed.');
+          setCoreState('error');
+          return;
+        }
+        setPrompt(res.text);
+        if (res.text.trim()) {
+          await sendChat(res.text);
+        } else {
+          setCoreState('idle');
+        }
+        return;
+      }
+      stopListenRef.current?.();
+      setListening(false);
+      setCoreState('idle');
       return;
     }
-    if (!selectedDeviceId) {
-      const msg = 'No paired Windows 11 device selected yet. Start JARVIS Desktop on Windows and sign in.';
-      setRemoteStatus(msg);
-      logCommand(`${toolName} ${target}`, toolName, 'unpaired', msg);
+
+    if (micMuted || paused) return;
+    stopBrowserSpeech();
+    setVoiceWarning('');
+
+    // Prefer Cloud Whisper STT (Groq/OpenAI) when signed in & enabled — far better Hindi/Bengali accuracy!
+    if (useCloudStt && user && isMediaRecorderSupported()) {
+      const started = await startCloudWhisperRecording({
+        language: prefs.voiceLanguage,
+        deviceId: selectedMicId || undefined,
+      });
+      if ('error' in started) {
+        // Fallback transparently to browser SpeechRecognition if mic recording failed
+        setVoiceWarning(started.error);
+        if (isSpeechRecognitionSupported()) startBrowserMic();
+        return;
+      }
+      whisperSessionRef.current = started;
+      setListening(true);
+      setCoreState('listening');
       return;
     }
-    const sensitive = SENSITIVE_TOOLS.has(toolName);
-    await sendRemoteCommandRequest(user.uid, selectedDeviceId, toolName, target, numericValue);
-    const msg = sensitive
-      ? `Queued '${toolName}' — awaiting explicit confirmation on Windows 11.`
-      : `Queued '${toolName}' for ${selectedDeviceId}.`;
-    setRemoteStatus(msg);
-    logCommand(`${toolName} ${target}`.trim(), toolName, sensitive ? 'confirm' : 'queued', msg);
+
+    startBrowserMic();
   }
 
-  function speakBriefing() {
-    const weatherPart = weather
-      ? `Current weather in ${weather.locationName.split(',')[0]} is ${weather.temperatureC.toFixed(0)} degrees Celsius and ${weather.condition}, with ${weather.rainProbPercent} percent chance of rain.`
-      : 'Live weather data is currently unavailable.';
-    const firstMarket = topIndices.find((m) => m.available && m.price != null);
-    const marketPart = firstMarket
-      ? `${firstMarket.name} is at ${firstMarket.price?.toFixed(0)} with a change of ${firstMarket.changePercent?.toFixed(2) ?? '0'} percent.`
-      : 'Market quotes are currently delayed or unavailable.';
-    const reminderPart =
-      memories.length > 0 ? `You have ${memories.length} saved memories and reminders.` : 'No saved reminders yet.';
-    const text = `${localGreeting(prefs.ownerName)}. It is ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. ${weatherPart} ${marketPart} ${reminderPart}`;
-    setCoreState('speaking');
-    speakBrowserText(text, prefs.voiceLanguage, prefs.speechRate, speakerMuted);
-    logCommand('Speak daily briefing', 'briefing', 'spoken', 'Read live briefing summary.');
-    setTimeout(() => setCoreState(paused ? 'muted' : 'idle'), 2600);
-  }
-
-  const handleActiveProviderChanged = useCallback((provider: AiProviderId, model: string) => {
+  const handleActiveProviderChanged = useCallback((provider: AiProviderId) => {
+    setVaultActiveProvider(provider);
     setPrefs((prev) => (prev.defaultAiProvider === provider ? prev : { ...prev, defaultAiProvider: provider }));
-    if (model) setSelectedModel(model);
   }, []);
 
   const rootStyle: React.CSSProperties = {
@@ -504,7 +745,7 @@ export default function App() {
             size={280}
           />
           <h1 className="jarvis-wordmark" style={{ fontSize: 28 }}>{prefs.assistantName}</h1>
-          <p className="muted">{localGreeting(prefs.ownerName)} • {prefs.locationName}</p>
+          <p className="muted">{shortGreeting(prefs.ownerName, prefs.voiceLanguage)} • {prefs.locationName}</p>
         </div>
       )}
 
@@ -599,6 +840,16 @@ export default function App() {
                     {speakerMuted ? 'Unmute' : 'Mute'}
                   </button>
                 </div>
+                <label className="muted" style={{ fontSize: 12 }}>Volume: {Math.round(ttsVolume * 100)}%</label>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={ttsVolume}
+                  onChange={(e) => setTtsVolume(Number(e.target.value))}
+                  style={{ width: '100%', marginBottom: 8 }}
+                />
                 <label className="muted" style={{ fontSize: 12 }}>Speed: {prefs.speechRate.toFixed(1)}x</label>
                 <input
                   type="range"
@@ -688,7 +939,7 @@ export default function App() {
                 <p className="muted" style={{ margin: '6px 0 0', fontSize: 11 }}>
                   {windowsOnline
                     ? 'Connected to Windows 11 companion agent.'
-                    : 'Windows agent disconnected. Browser cannot read PC hardware directly.'}
+                    : 'Windows agent disconnected. Pair JARVIS Desktop for live PC metrics.'}
                 </p>
               </section>
 
@@ -787,7 +1038,9 @@ export default function App() {
                 <div className="muted" style={{ marginTop: 4 }}>
                   {now.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
                 </div>
-                <div style={{ fontSize: 12, color: palette.secondary, marginTop: 2 }}>{localGreeting(prefs.ownerName)}</div>
+                <div style={{ fontSize: 12, color: palette.secondary, marginTop: 2 }}>
+                  {shortGreeting(prefs.ownerName, prefs.voiceLanguage)}
+                </div>
               </section>
             </div>
 
@@ -802,7 +1055,7 @@ export default function App() {
                 audioLevel={audioLevel}
                 reducedAnimations={prefs.reducedAnimations}
                 size={330}
-                onClick={toggleVoice}
+                onClick={() => void toggleVoice()}
               />
 
               <div className="voice-deck">
@@ -819,9 +1072,9 @@ export default function App() {
                   <button
                     type="button"
                     className={`mic-orb ${listening ? 'active' : ''} ${micMuted ? 'muted' : ''}`}
-                    onClick={toggleVoice}
+                    onClick={() => void toggleVoice()}
                     disabled={paused}
-                    aria-label={listening ? 'Stop listening' : 'Push to talk'}
+                    aria-label={listening ? 'Stop and transcribe' : 'Push to talk'}
                   >
                     {micMuted ? <MicOff size={24} /> : <Mic size={24} />}
                   </button>
@@ -852,24 +1105,31 @@ export default function App() {
 
                 <div className="muted" style={{ fontSize: 12, textAlign: 'center' }}>
                   {listening
-                    ? 'Listening… speak in English, Hindi, or Bengali'
+                    ? useCloudStt && user
+                      ? 'Recording for multilingual Whisper… tap mic again to send'
+                      : 'Listening… speak in English, Hindi, or Bengali'
                     : paused
                       ? 'Assistant paused — tap Resume to continue'
-                      : 'Say "Hey Jarvis" or give a command'}
+                      : 'Say "Hey Jarvis" or tap mic to talk (EN / हिंदी / বাংলা)'}
                 </div>
+                {voiceWarning && (
+                  <div style={{ fontSize: 11, color: palette.warning, textAlign: 'center', maxWidth: 420 }}>
+                    {voiceWarning}
+                  </div>
+                )}
               </div>
 
               {/* Compact AI Conversation Terminal */}
               <section className="hud-panel" style={{ width: '100%' }}>
                 <div className="panel-header">
                   <h2 className="panel-title"><Terminal size={13} /> Command Terminal</h2>
-                  <span className="pill">{prefs.defaultAiProvider.toUpperCase()} • {prefs.voiceLanguage.toUpperCase()}</span>
+                  <span className="pill">{displayProviderLabel} • {prefs.voiceLanguage.toUpperCase()}</span>
                 </div>
 
                 <div className="chat-feed">
                   {messages.length === 0 && (
                     <p className="muted" style={{ margin: 0 }}>
-                      Ask JARVIS in English, Hindi (हिंदी), or Bengali (বাংলা). Connect your own API key in Settings → MY AI API KEYS.
+                      Ask JARVIS in English, Hindi (हिंदी), or Bengali (বাংলা). Example: &quot;Chrome kholo&quot;, &quot;Chrome ta kholo&quot;, or &quot;Introduce yourself in Bengali.&quot;
                     </p>
                   )}
                   {messages.map((m) => (
@@ -947,7 +1207,7 @@ export default function App() {
               {/* 2. Today's Briefing */}
               <section className="hud-panel">
                 <div className="panel-header">
-                  <h2 className="panel-title"><Sparkles size={13} /> Today's Briefing</h2>
+                  <h2 className="panel-title"><Sparkles size={13} /> Today&apos;s Briefing</h2>
                   <button
                     className="hud-btn"
                     style={{ minHeight: 24, padding: '2px 8px', fontSize: 10 }}
@@ -957,7 +1217,9 @@ export default function App() {
                   </button>
                 </div>
                 <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-                  <div style={{ color: palette.primary, fontWeight: 700 }}>{localGreeting(prefs.ownerName)}</div>
+                  <div style={{ color: palette.primary, fontWeight: 700 }}>
+                    {shortGreeting(prefs.ownerName, prefs.voiceLanguage)}
+                  </div>
                   <div className="muted">
                     {now.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })} •{' '}
                     {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -984,7 +1246,7 @@ export default function App() {
                 </div>
               </section>
 
-              {/* 3. Recent Commands (Strictly real data — zero fabricated items) */}
+              {/* 3. Recent Commands */}
               <section className="hud-panel">
                 <div className="panel-header">
                   <h2 className="panel-title"><Activity size={13} /> Recent Commands</h2>
@@ -1013,19 +1275,19 @@ export default function App() {
         )}
 
         {tab === 'apps' && (
-          <AppsView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={dispatchRemote} onLogLocalAction={logCommand} />
+          <AppsView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={async (t, g, v) => { await dispatchRemote(t, g, v); }} onLogLocalAction={logCommand} />
         )}
 
         {tab === 'media' && (
-          <MediaView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={dispatchRemote} onLogLocalAction={logCommand} />
+          <MediaView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={async (t, g, v) => { await dispatchRemote(t, g, v); }} onLogLocalAction={logCommand} />
         )}
 
         {tab === 'web' && (
-          <WebView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={dispatchRemote} onLogLocalAction={logCommand} />
+          <WebView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={async (t, g, v) => { await dispatchRemote(t, g, v); }} onLogLocalAction={logCommand} />
         )}
 
         {tab === 'files' && (
-          <FilesView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={dispatchRemote} onLogLocalAction={logCommand} />
+          <FilesView palette={palette} selectedDeviceId={selectedDeviceId} onDispatchRemote={async (t, g, v) => { await dispatchRemote(t, g, v); }} onLogLocalAction={logCommand} />
         )}
 
         {tab === 'market' && (
@@ -1043,13 +1305,13 @@ export default function App() {
                 <KeyRound size={14} /> MY AI API KEYS
               </button>
               <button className={`subtab-btn ${settingsTab === 'memory' ? 'active' : ''}`} onClick={() => setSettingsTab('memory')}>
-                <Brain size={14} /> Memory & Routines
+                <Brain size={14} /> Memory &amp; Routines
               </button>
               <button className={`subtab-btn ${settingsTab === 'devices' ? 'active' : ''}`} onClick={() => setSettingsTab('devices')}>
-                <Laptop size={14} /> Devices & Remote
+                <Laptop size={14} /> Devices &amp; Remote
               </button>
               <button className={`subtab-btn ${settingsTab === 'appearance' ? 'active' : ''}`} onClick={() => setSettingsTab('appearance')}>
-                <Palette size={14} /> Appearance & Voice
+                <Palette size={14} /> Appearance &amp; Voice
               </button>
             </div>
 
@@ -1057,7 +1319,7 @@ export default function App() {
               <ApiKeyManager
                 user={user}
                 palette={palette}
-                activeProvider={prefs.defaultAiProvider}
+                activeProvider={vaultActiveProvider || prefs.defaultAiProvider}
                 onActiveProviderChanged={handleActiveProviderChanged}
               />
             )}
@@ -1086,7 +1348,7 @@ export default function App() {
                 </div>
 
                 <div className="hud-panel">
-                  <h3 className="panel-title" style={{ marginBottom: 12 }}>Synced Memories ({memories.length}) & Routines ({routines.length})</h3>
+                  <h3 className="panel-title" style={{ marginBottom: 12 }}>Synced Memories ({memories.length}) &amp; Routines ({routines.length})</h3>
                   {memories.map((m) => (
                     <div key={m.id} className="between glass" style={{ padding: 10, marginBottom: 8 }}>
                       <div>
@@ -1106,7 +1368,7 @@ export default function App() {
                   ) : (
                     routines.map((r) => (
                       <div key={r.id} className="glass" style={{ padding: 10, marginBottom: 8 }}>
-                        <strong>{r.name}</strong> <span className="pill">"{r.voiceTrigger}"</span>
+                        <strong>{r.name}</strong> <span className="pill">&quot;{r.voiceTrigger}&quot;</span>
                         <div className="muted">{r.description}</div>
                       </div>
                     ))
@@ -1118,11 +1380,17 @@ export default function App() {
             {settingsTab === 'devices' && (
               <div className="hud-panel">
                 <div className="panel-header">
-                  <h2 className="panel-title"><Laptop size={14} /> Connected Devices & Remote Requests</h2>
+                  <h2 className="panel-title"><Laptop size={14} /> Connected Devices &amp; Windows Companion Setup</h2>
                 </div>
-                <p className="muted" style={{ marginTop: 0 }}>
-                  Web never executes local PC commands directly. Remote actions are queued in Firestore under your account and validated by your paired Windows 11 agent. Sensitive actions always require confirmation on the PC.
-                </p>
+                <div className="glass" style={{ marginBottom: 14 }}>
+                  <strong style={{ color: palette.primary }}>Beginner Windows 11 Pairing Steps</strong>
+                  <ol className="muted" style={{ margin: '6px 0 0', paddingLeft: 18, lineHeight: 1.6 }}>
+                    <li>Open the <code>windows-agent/</code> folder and run <code>start_jarvis_agent.bat</code> (or launch the Electron JARVIS Desktop app).</li>
+                    <li>Sign in with the same Google account on Windows and Web so your PC appears below.</li>
+                    <li>Select your paired Windows 11 PC and test Chrome, Notepad, or volume control below.</li>
+                    <li>Sensitive commands (Shutdown, Restart, Delete) always require confirmation on the PC.</li>
+                  </ol>
+                </div>
                 {remoteStatus && <p style={{ color: palette.secondary }}>{remoteStatus}</p>}
 
                 <div className="cards-grid" style={{ marginBottom: 16 }}>
@@ -1153,11 +1421,12 @@ export default function App() {
                 </div>
 
                 <h3 className="panel-title" style={{ color: palette.secondary, marginBottom: 10 }}>
-                  Quick Remote Requests (Target: {selectedDeviceId || 'None'})
+                  Quick Remote Tests (Target: {selectedDeviceId || 'None'})
                 </h3>
                 <div className="row" style={{ marginBottom: 16 }}>
                   <button className="hud-btn" onClick={() => void dispatchRemote('open_app', 'chrome')}>Open Chrome</button>
-                  <button className="hud-btn" onClick={() => void dispatchRemote('open_app', 'youtube')}>Open YouTube</button>
+                  <button className="hud-btn" onClick={() => void dispatchRemote('open_app', 'notepad')}>Open Notepad</button>
+                  <button className="hud-btn" onClick={() => void dispatchRemote('youtube_control', 'open')}>Open YouTube</button>
                   <button className="hud-btn" onClick={() => void dispatchRemote('set_volume', 'master', 60)}>Volume 60%</button>
                   <button className="hud-btn" onClick={() => void dispatchRemote('media_control', 'pause')}>Pause Media</button>
                   <button className="hud-btn" onClick={() => void dispatchRemote('power_lock', 'windows')}>Lock PC</button>
@@ -1180,7 +1449,7 @@ export default function App() {
             {settingsTab === 'appearance' && (
               <div className="hud-panel" style={{ maxWidth: 680 }}>
                 <div className="panel-header">
-                  <h2 className="panel-title"><Palette size={14} /> Appearance & Multilingual Voice</h2>
+                  <h2 className="panel-title"><Palette size={14} /> Appearance, Multilingual Voice &amp; Speech</h2>
                 </div>
                 <label className="muted">Owner Name</label>
                 <input
@@ -1209,13 +1478,50 @@ export default function App() {
                   onChange={(e) => updatePref('voiceLanguage', e.target.value as VoiceLanguage)}
                   style={{ marginBottom: 10 }}
                 >
-                  <option value="auto">Auto (English India)</option>
-                  <option value="en-IN">English (India)</option>
-                  <option value="hi-IN">Hindi (हिंदी)</option>
-                  <option value="bn-IN">Bengali (বাংলা)</option>
+                  <option value="auto">Auto-Detect (EN / HI / BN)</option>
+                  <option value="en-IN">English (en-IN)</option>
+                  <option value="hi-IN">Hindi (hi-IN / हिंदी)</option>
+                  <option value="bn-IN">Bengali (bn-IN / বাংলা)</option>
                 </select>
 
-                <label className="muted">Speaking Speed: {prefs.speechRate.toFixed(1)}x</label>
+                <label className="muted">Microphone Input</label>
+                <select
+                  className="hud-select"
+                  value={selectedMicId}
+                  onChange={(e) => setSelectedMicId(e.target.value)}
+                  style={{ marginBottom: 10 }}
+                >
+                  <option value="">System Default Microphone</option>
+                  {mics.map((m) => (
+                    <option key={m.deviceId} value={m.deviceId}>{m.label}</option>
+                  ))}
+                </select>
+
+                <label className="muted">Text-to-Speech Voice</label>
+                <select
+                  className="hud-select"
+                  value={preferredVoiceURI}
+                  onChange={(e) => setPreferredVoiceURI(e.target.value)}
+                  style={{ marginBottom: 10 }}
+                >
+                  <option value="">Auto-Match Response Language</option>
+                  {voices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
+                  ))}
+                </select>
+
+                <div className="between" style={{ marginBottom: 10 }}>
+                  <label className="muted">Speaking Speed: {prefs.speechRate.toFixed(1)}x</label>
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      const lang = prefs.voiceLanguage === 'auto' ? 'en-IN' : prefs.voiceLanguage;
+                      speakText(buildTimeGreeting(prefs.ownerName, lang), lang, true);
+                    }}
+                  >
+                    <Volume2 size={14} /> Test Voice
+                  </button>
+                </div>
                 <input
                   type="range"
                   min={0.6}
@@ -1223,9 +1529,44 @@ export default function App() {
                   step={0.1}
                   value={prefs.speechRate}
                   onChange={(e) => updatePref('speechRate', Number(e.target.value))}
+                  style={{ width: '100%', marginBottom: 10 }}
+                />
+
+                <label className="muted">Voice Volume: {Math.round(ttsVolume * 100)}%</label>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={ttsVolume}
+                  onChange={(e) => setTtsVolume(Number(e.target.value))}
                   style={{ width: '100%', marginBottom: 12 }}
                 />
 
+                <label className="between" style={{ marginBottom: 8 }}>
+                  <span>Cloud Whisper STT (Groq/OpenAI — Best HI/BN)</span>
+                  <input type="checkbox" checked={useCloudStt} onChange={(e) => setUseCloudStt(e.target.checked)} />
+                </label>
+                <label className="between" style={{ marginBottom: 8 }}>
+                  <span>Automatic Spoken Responses</span>
+                  <input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} />
+                </label>
+                <label className="between" style={{ marginBottom: 8 }}>
+                  <span>Automatic Spoken Startup Greeting</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.voiceGreetingEnabled}
+                    onChange={(e) => updatePref('voiceGreetingEnabled', e.target.checked)}
+                  />
+                </label>
+                <label className="between" style={{ marginBottom: 8 }}>
+                  <span>Continuous Two-Way Conversation Mode</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.continuousMode}
+                    onChange={(e) => updatePref('continuousMode', e.target.checked)}
+                  />
+                </label>
                 <label className="between" style={{ marginBottom: 8 }}>
                   <span>Reduced Animations</span>
                   <input

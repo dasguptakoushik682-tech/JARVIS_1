@@ -93,6 +93,50 @@ def _read_nvidia_gpu() -> Optional[Dict[str, Any]]:
         return None
 
 
+def _resolve_windows_executable(exe_name: str) -> Optional[str]:
+    """Locate a real installed executable on Windows using PATH, App Paths registry, and standard folders."""
+    found = shutil.which(exe_name)
+    if found:
+        return found
+
+    if IS_WINDOWS:
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+                try:
+                    with winreg.OpenKey(hive, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, "")
+                        if val and Path(val).exists():
+                            return str(val)
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+    roots = [
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    relative_candidates: Dict[str, List[str]] = {
+        "chrome.exe": ["Google/Chrome/Application/chrome.exe"],
+        "msedge.exe": ["Microsoft/Edge/Application/msedge.exe"],
+        "code.exe": ["Programs/Microsoft VS Code/Code.exe", "Microsoft VS Code/Code.exe"],
+        "spotify.exe": ["Spotify/Spotify.exe"],
+        "whatsapp.exe": ["WhatsApp/WhatsApp.exe"],
+    }
+    for rel in relative_candidates.get(exe_name.lower(), []):
+        for root in roots:
+            if not root:
+                continue
+            candidate = Path(root) / rel
+            if candidate.exists():
+                return str(candidate)
+    return None
+
+
 def open_app(app_key: str) -> Dict[str, Any]:
     mapped = ALLOWED_APPS.get(app_key.lower())
     if not mapped:
@@ -108,8 +152,29 @@ def open_app(app_key: str) -> Dict[str, Any]:
     try:
         os.startfile(mapped)  # type: ignore[attr-defined]
         return _resp("SUCCESS", f"Launched {app_key}.", "open_app")
-    except OSError as exc:
-        return _resp("FAILED", f"Could not launch {app_key}: {exc}", "open_app")
+    except OSError:
+        exe_candidates = {
+            "chrome": "chrome.exe",
+            "google chrome": "chrome.exe",
+            "edge": "msedge.exe",
+            "vscode": "Code.exe",
+            "vs code": "Code.exe",
+            "spotify": "Spotify.exe",
+            "whatsapp": "WhatsApp.exe",
+            "notepad": "notepad.exe",
+            "calculator": "calc.exe",
+            "explorer": "explorer.exe",
+            "file explorer": "explorer.exe",
+        }
+        exe_name = exe_candidates.get(app_key.lower())
+        resolved = _resolve_windows_executable(exe_name) if exe_name else None
+        if resolved:
+            try:
+                subprocess.Popen([resolved], close_fds=True)
+                return _resp("SUCCESS", f"Launched {app_key} from {resolved}.", "open_app", {"path": resolved})
+            except OSError as exc:
+                return _resp("FAILED", f"Found {app_key} at {resolved}, but launch failed: {exc}", "open_app")
+        return _resp("FAILED", f"{app_key} does not appear to be installed on this Windows PC.", "open_app")
 
 
 def close_app(app_key: str) -> Dict[str, Any]:
@@ -237,6 +302,93 @@ def set_brightness(percent: int) -> Dict[str, Any]:
         return _resp("SUCCESS", f"Display brightness set to {clamped}%.", "set_brightness", {"brightnessPercent": clamped})
     except Exception as exc:
         return _resp("FAILED", f"Brightness control unsupported or failed: {exc}", "set_brightness")
+
+
+def get_brightness() -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Reading display brightness requires Windows 11 (screen_brightness_control).", "get_brightness")
+    sbc = _import_optional("screen_brightness_control")
+    if sbc is None:
+        return _resp("FAILED", "screen_brightness_control is not installed.", "get_brightness")
+    try:
+        levels = sbc.get_brightness()
+        current = int(levels[0]) if isinstance(levels, list) and levels else int(levels)
+        return _resp("SUCCESS", f"Current display brightness is {current}%.", "get_brightness", {"brightnessPercent": current})
+    except Exception as exc:
+        return _resp("FAILED", f"Could not read brightness on this display: {exc}", "get_brightness")
+
+
+def adjust_brightness(delta: int) -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Brightness adjustment requires Windows 11 (screen_brightness_control).", "adjust_brightness")
+    sbc = _import_optional("screen_brightness_control")
+    if sbc is None:
+        return _resp("FAILED", "screen_brightness_control is not installed.", "adjust_brightness")
+    try:
+        levels = sbc.get_brightness()
+        current = int(levels[0]) if isinstance(levels, list) and levels else int(levels)
+        target = max(5, min(100, current + int(delta)))
+        sbc.set_brightness(target)
+        return _resp("SUCCESS", f"Display brightness adjusted to {target}%.", "adjust_brightness", {"brightnessPercent": target})
+    except Exception as exc:
+        return _resp("FAILED", f"Brightness adjustment unsupported or failed: {exc}", "adjust_brightness")
+
+
+def input_click(mode: str) -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Mouse click automation requires Windows 11 (pyautogui).", "input_click")
+    pyautogui = _import_optional("pyautogui")
+    if pyautogui is None:
+        return _resp("FAILED", "pyautogui is not installed.", "input_click")
+    pyautogui.FAILSAFE = True
+    clean = (mode or "left").lower()
+    if clean == "double":
+        pyautogui.doubleClick()
+    elif clean == "right":
+        pyautogui.rightClick()
+    elif clean == "middle":
+        pyautogui.middleClick()
+    else:
+        pyautogui.click()
+    return _resp("SUCCESS", f"Performed {clean} click.", "input_click")
+
+
+def input_scroll(delta: int) -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Scroll automation requires Windows 11 (pyautogui).", "input_scroll")
+    pyautogui = _import_optional("pyautogui")
+    if pyautogui is None:
+        return _resp("FAILED", "pyautogui is not installed.", "input_scroll")
+    pyautogui.FAILSAFE = True
+    amount = int(delta) * 10
+    pyautogui.scroll(amount)
+    return _resp("SUCCESS", f"Scrolled {'up' if amount >= 0 else 'down'}.", "input_scroll", {"amount": amount})
+
+
+def input_type(text: str) -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Keyboard typing automation requires Windows 11 (pyautogui).", "input_type")
+    pyautogui = _import_optional("pyautogui")
+    if pyautogui is None:
+        return _resp("FAILED", "pyautogui is not installed.", "input_type")
+    pyautogui.FAILSAFE = True
+    pyautogui.write(text, interval=0.015)
+    return _resp("SUCCESS", f"Typed {len(text)} character(s).", "input_type")
+
+
+def input_hotkey(combo: str) -> Dict[str, Any]:
+    if not IS_WINDOWS:
+        return _resp("UNSUPPORTED", "Hotkey automation requires Windows 11 (pyautogui).", "input_hotkey")
+    pyautogui = _import_optional("pyautogui")
+    if pyautogui is None:
+        return _resp("FAILED", "pyautogui is not installed.", "input_hotkey")
+    pyautogui.FAILSAFE = True
+    keys = [k.strip() for k in combo.lower().split("+") if k.strip()]
+    if len(keys) == 1:
+        pyautogui.press(keys[0])
+    else:
+        pyautogui.hotkey(*keys)
+    return _resp("SUCCESS", f"Sent hotkey '{combo}'.", "input_hotkey")
 
 
 def media_control(action: str) -> Dict[str, Any]:
@@ -494,7 +646,11 @@ def dispatch_tool(tool: str, target: str, numeric_value: Optional[int], params: 
     if tool == "mute_volume":
         return mute_volume(target)
     if tool == "set_brightness":
-        return set_brightness(numeric_value or 60)
+        return set_brightness(numeric_value if numeric_value is not None else 60)
+    if tool == "get_brightness":
+        return get_brightness()
+    if tool == "adjust_brightness":
+        return adjust_brightness(numeric_value if numeric_value is not None else 10)
     if tool == "media_control":
         return media_control(target)
     if tool == "youtube_control":
@@ -505,6 +661,14 @@ def dispatch_tool(tool: str, target: str, numeric_value: Optional[int], params: 
         return browser_search(target)
     if tool == "browser_tab":
         return browser_tab(target)
+    if tool == "input_click":
+        return input_click(target)
+    if tool == "input_scroll":
+        return input_scroll(numeric_value if numeric_value is not None else -3)
+    if tool == "input_type":
+        return input_type(target)
+    if tool == "input_hotkey":
+        return input_hotkey(target)
     if tool == "file_search":
         return file_search(target)
     if tool == "file_open":

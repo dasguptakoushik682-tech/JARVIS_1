@@ -125,6 +125,7 @@ class SecureKeyStore(context: Context) {
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH_BITS = 128
 
+        const val SLOT_GROQ_KEY = "groq_api_key"
         const val SLOT_OPENAI_KEY = "openai_api_key"
         const val SLOT_CLAUDE_KEY = "claude_api_key"
         const val SLOT_CUSTOM_KEY = "custom_api_key"

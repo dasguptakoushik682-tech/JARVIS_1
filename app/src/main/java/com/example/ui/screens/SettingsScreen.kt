@@ -87,6 +87,7 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val currentUser = remember { Firebase.auth.currentUser }
     val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+    val ttsWarning by viewModel.ttsWarning.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -158,7 +159,7 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(provider.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = palette.onBackground)
                         Text(
-                            "Model: ${provider.selectedModel.ifBlank { "Unset" }}",
+                            "Model: Automatic (managed by JARVIS)",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.secondary
                         )
@@ -339,6 +340,21 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
                     onValueChange = { r -> viewModel.updatePrefs { it.copy(speechRate = r) } },
                     valueRange = 0.6f..1.6f
                 )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { viewModel.testVoiceOutput() },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_test_voice_btn")
+                ) {
+                    Text("Test Voice Output")
+                }
+                if (!ttsWarning.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = ttsWarning.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning
+                    )
+                }
             }
         }
 
@@ -417,7 +433,6 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
 
     editingProvider?.let { p ->
         var endpoint by remember(p) { mutableStateOf(p.endpointUrl) }
-        var model by remember(p) { mutableStateOf(p.selectedModel) }
         var key by remember(p) { mutableStateOf("") }
         val isGemini = p.providerId == AiProviderType.GEMINI.id
         AlertDialog(
@@ -428,28 +443,20 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (isGemini) {
                         Text(
-                            "Managed securely through Firebase AI Logic + App Check. No API key required.",
+                            "Managed securely through Firebase AI Logic + App Check. Model selection is handled automatically with failover.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.success
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite").forEach { m ->
-                                OutlinedButton(onClick = { model = m }, modifier = Modifier.weight(1f)) {
-                                    Text(m.removePrefix("gemini-"), maxLines = 1)
-                                }
-                            }
-                        }
                     } else {
+                        Text(
+                            "Model selection is automatic: JARVIS detects and verifies the best active model from this provider.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary
+                        )
                         OutlinedTextField(
                             value = endpoint,
                             onValueChange = { endpoint = it },
                             label = { Text("HTTPS Base URL") },
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = model,
-                            onValueChange = { model = it },
-                            label = { Text("Model ID") },
                             singleLine = true
                         )
                         OutlinedTextField(
@@ -467,7 +474,7 @@ fun SettingsScreen(viewModel: JarvisViewModel) {
             },
             confirmButton = {
                 Button(onClick = {
-                    viewModel.saveProviderConfig(p.providerId, endpoint, model, key.ifBlank { null })
+                    viewModel.saveProviderConfig(p.providerId, endpoint, p.selectedModel, key.ifBlank { null })
                     editingProvider = null
                 }) { Text("Save") }
             },

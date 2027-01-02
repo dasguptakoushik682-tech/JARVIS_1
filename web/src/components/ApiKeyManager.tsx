@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -7,7 +8,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
-  AlertTriangle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { AI_PROVIDERS, type AiProviderId, type JarvisThemePalette } from '../shared/types';
@@ -25,13 +25,12 @@ interface Props {
   user: User | null;
   palette: JarvisThemePalette;
   activeProvider: AiProviderId;
-  onActiveProviderChanged: (provider: AiProviderId, model: string) => void;
+  onActiveProviderChanged: (provider: AiProviderId) => void;
 }
 
 interface DraftState {
   apiKey: string;
   showKey: boolean;
-  model: string;
   customName: string;
   customEndpoint: string;
   customProtocol: CustomProtocol;
@@ -40,12 +39,10 @@ interface DraftState {
   feedback: { ok: boolean; text: string } | null;
 }
 
-function emptyDraft(provider: AiProviderId): DraftState {
-  const meta = AI_PROVIDERS.find((p) => p.id === provider);
+function emptyDraft(): DraftState {
   return {
     apiKey: '',
     showKey: false,
-    model: meta?.defaultModel || 'gemini-2.5-flash',
     customName: '',
     customEndpoint: '',
     customProtocol: 'openai_compatible',
@@ -66,16 +63,18 @@ export const ApiKeyManager: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [records, setRecords] = useState<Record<AiProviderId, ProviderVaultStatus | undefined>>({
     gemini: undefined,
+    groq: undefined,
     openai: undefined,
     claude: undefined,
     custom: undefined,
   });
 
   const [drafts, setDrafts] = useState<Record<AiProviderId, DraftState>>({
-    gemini: emptyDraft('gemini'),
-    openai: emptyDraft('openai'),
-    claude: emptyDraft('claude'),
-    custom: emptyDraft('custom'),
+    gemini: emptyDraft(),
+    groq: emptyDraft(),
+    openai: emptyDraft(),
+    claude: emptyDraft(),
+    custom: emptyDraft(),
   });
 
   const updateDraft = (id: AiProviderId, patch: Partial<DraftState>) => {
@@ -98,26 +97,27 @@ export const ApiKeyManager: React.FC<Props> = ({
       } else {
         const mapped: Record<AiProviderId, ProviderVaultStatus | undefined> = {
           gemini: undefined,
+          groq: undefined,
           openai: undefined,
           claude: undefined,
           custom: undefined,
         };
         for (const p of resp.providers) {
           mapped[p.provider] = p;
-          setDrafts((prev) => ({
-            ...prev,
-            [p.provider]: {
-              ...prev[p.provider],
-              model: p.model || prev[p.provider].model,
-              customName: p.customName || prev[p.provider].customName,
-              customEndpoint: p.customEndpoint || prev[p.provider].customEndpoint,
-              customProtocol: p.customProtocol || prev[p.provider].customProtocol,
-            },
-          }));
+          if (p.provider === 'custom') {
+            setDrafts((prev) => ({
+              ...prev,
+              custom: {
+                ...prev.custom,
+                customName: p.customName || prev.custom.customName,
+                customEndpoint: p.customEndpoint || prev.custom.customEndpoint,
+                customProtocol: p.customProtocol || prev.custom.customProtocol,
+              },
+            }));
+          }
         }
         setRecords(mapped);
-        const activeMeta = mapped[resp.activeProvider];
-        onActiveProviderChanged(resp.activeProvider, activeMeta?.model || 'gemini-2.5-flash');
+        onActiveProviderChanged(resp.activeProvider);
       }
     } catch (err) {
       setServerReady(false);
@@ -146,17 +146,24 @@ export const ApiKeyManager: React.FC<Props> = ({
       updateDraft(id, { feedback: { ok: false, text: 'Paste an API key first to test the connection.' } });
       return;
     }
-    updateDraft(id, { busy: true, feedback: { ok: true, text: 'Testing real provider connection…' } });
+    updateDraft(id, { busy: true, feedback: { ok: true, text: 'Discovering compatible model & testing connection…' } });
     try {
       const res = await testProviderKey({
         provider: id,
         apiKey: hasNewKey ? d.apiKey.trim() : undefined,
-        model: d.model,
         customEndpoint: id === 'custom' ? d.customEndpoint : undefined,
         customProtocol: id === 'custom' ? d.customProtocol : undefined,
         useSavedKey: !hasNewKey,
       });
-      updateDraft(id, { busy: false, feedback: { ok: res.ok, text: res.message } });
+      updateDraft(id, {
+        busy: false,
+        feedback: {
+          ok: res.ok,
+          text: res.ok
+            ? `Connected & verified automatically (${res.latencyMs ?? 0}ms).`
+            : res.message,
+        },
+      });
       if (!hasNewKey) void loadVault();
     } catch (err) {
       updateDraft(id, { busy: false, feedback: { ok: false, text: String(err) } });
@@ -170,13 +177,12 @@ export const ApiKeyManager: React.FC<Props> = ({
       updateDraft(id, { feedback: { ok: false, text: 'Enter an API key before saving.' } });
       return;
     }
-    updateDraft(id, { busy: true, feedback: null });
+    updateDraft(id, { busy: true, feedback: { ok: true, text: 'Validating key & auto-configuring provider…' } });
     try {
       const res = await saveApiKey({
-        action: rec?.configured ? 'replace' : 'save',
+        action: rec?.configured && !rec.inheritedFromCustom ? 'replace' : 'save',
         provider: id,
         apiKey: d.apiKey.trim(),
-        model: d.model.trim(),
         customName: id === 'custom' ? d.customName.trim() : undefined,
         customEndpoint: id === 'custom' ? d.customEndpoint.trim() : undefined,
         customProtocol: id === 'custom' ? d.customProtocol : undefined,
@@ -186,15 +192,20 @@ export const ApiKeyManager: React.FC<Props> = ({
         updateDraft(id, { busy: false, feedback: { ok: false, text: res.error || 'Could not save API key.' } });
         return;
       }
-      // Immediately clear plaintext key from React memory after encrypted server save!
+      // Clear plaintext key immediately from React memory after encrypted server save.
       updateDraft(id, {
         apiKey: '',
         showKey: false,
         replacing: false,
         busy: false,
-        feedback: { ok: true, text: `Saved & activated (${res.maskedKey || 'encrypted'}).` },
+        feedback: {
+          ok: true,
+          text: res.verified
+            ? `Saved, verified automatically & activated (${res.maskedKey || 'encrypted'}).`
+            : `Saved encrypted (${res.maskedKey || 'encrypted'}). ${res.warning || 'Tap Test Connection to verify.'}`,
+        },
       });
-      onActiveProviderChanged(id, d.model.trim());
+      onActiveProviderChanged(id);
       await loadVault();
     } catch (err) {
       updateDraft(id, { busy: false, feedback: { ok: false, text: String(err) } });
@@ -205,8 +216,8 @@ export const ApiKeyManager: React.FC<Props> = ({
     updateDraft(id, { busy: true, feedback: null });
     const res = await activateProvider(id);
     if (res.ok) {
-      updateDraft(id, { busy: false, feedback: { ok: true, text: 'Activated for AI conversations.' } });
-      onActiveProviderChanged(id, drafts[id].model);
+      updateDraft(id, { busy: false, feedback: { ok: true, text: 'Activated for all JARVIS conversations.' } });
+      onActiveProviderChanged(id);
       await loadVault();
     } else {
       updateDraft(id, { busy: false, feedback: { ok: false, text: res.error || 'Activation failed.' } });
@@ -217,7 +228,12 @@ export const ApiKeyManager: React.FC<Props> = ({
     updateDraft(id, { busy: true, feedback: null });
     const res = await deleteApiKey(id);
     if (res.ok) {
-      updateDraft(id, { apiKey: '', replacing: false, busy: false, feedback: { ok: true, text: 'Saved key deleted securely.' } });
+      updateDraft(id, {
+        apiKey: '',
+        replacing: false,
+        busy: false,
+        feedback: { ok: true, text: 'Saved key deleted securely.' },
+      });
       await loadVault();
     } else {
       updateDraft(id, { busy: false, feedback: { ok: false, text: res.error || 'Delete failed.' } });
@@ -227,13 +243,14 @@ export const ApiKeyManager: React.FC<Props> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* API Status Dashboard */}
-      <div className="glass">
+      <div className="hud-panel">
         <div className="between" style={{ marginBottom: 10 }}>
           <div className="row">
             <ShieldCheck size={18} color={palette.primary} />
-            <h3 style={{ margin: 0, color: palette.primary }}>API STATUS DASHBOARD</h3>
+            <h3 className="panel-title" style={{ margin: 0 }}>API STATUS DASHBOARD</h3>
           </div>
           <div className="row">
+            <span className="pill ok">AUTO MODELS</span>
             <span className="pill ok">NO OLLAMA</span>
             {user && (
               <button className="hud-btn" onClick={() => void loadVault()} disabled={loading}>
@@ -251,9 +268,9 @@ export const ApiKeyManager: React.FC<Props> = ({
             </strong>
           </div>
           <div className="glass" style={{ padding: 12 }}>
-            <div className="muted">Active Model</div>
+            <div className="muted">Model Management</div>
             <strong style={{ color: palette.secondary, fontSize: 14 }}>
-              {activeRecord?.model || drafts[activeProvider].model}
+              Automatic (Managed by JARVIS)
             </strong>
           </div>
           <div className="glass" style={{ padding: 12 }}>
@@ -269,7 +286,9 @@ export const ApiKeyManager: React.FC<Props> = ({
               {activeRecord?.lastTestStatus === 'connected'
                 ? 'Connected (Verified)'
                 : activeRecord?.configured
-                  ? 'Saved (Encrypted)'
+                  ? activeRecord.inheritedFromCustom
+                    ? 'Preserved (Groq Vault)'
+                    : 'Saved (Encrypted)'
                   : activeRecord?.serverFallbackAvailable
                     ? 'Server Fallback Active'
                     : 'Disconnected'}
@@ -297,13 +316,13 @@ export const ApiKeyManager: React.FC<Props> = ({
       <div className="between">
         <div className="row">
           <KeyRound size={18} color={palette.primary} />
-          <h3 style={{ margin: 0, color: palette.primary }}>MY AI API KEYS</h3>
+          <h3 className="panel-title" style={{ margin: 0 }}>MY AI API KEYS</h3>
         </div>
         <span className="pill">AES-256-GCM Server Vault</span>
       </div>
 
       <p className="muted" style={{ margin: 0 }}>
-        Save your own Google Gemini (default), OpenAI, Anthropic Claude, or compatible HTTPS AI keys directly inside JARVIS — no manual Vercel variable edits required per user key. Keys are encrypted on the server, never saved in browser storage, never returned as plaintext, and permanently blocked from direct client Firestore reads.
+        Select Provider → Paste API Key → Test Connection → Save &amp; Activate → Start Talking. JARVIS automatically discovers and validates compatible models behind the scenes. Keys are encrypted on the server and never stored in browser storage.
       </p>
 
       {!user && (
@@ -313,7 +332,7 @@ export const ApiKeyManager: React.FC<Props> = ({
             <strong>Sign in with Google required</strong>
           </div>
           <p className="muted" style={{ marginBottom: 0 }}>
-            Your encrypted API keys are strictly bound to your verified Google account. Sign in from the top bar to manage your keys across Web, Windows, and Android.
+            Your encrypted API keys are bound to your verified Google account. Sign in from the top bar to manage your keys across Web, Windows, and Android.
           </p>
         </div>
       )}
@@ -329,15 +348,15 @@ export const ApiKeyManager: React.FC<Props> = ({
             {serverReady === false && (
               <>
                 <br />
-                One-time Vercel secrets required (NOT per user key): <code>CREDENTIAL_ENCRYPTION_KEY</code> (32-byte hex/base64) and <code>FIREBASE_SERVICE_ACCOUNT_JSON</code>. Browser storage is intentionally NOT used as an insecure fallback.
+                One-time Vercel secrets required: <code>CREDENTIAL_ENCRYPTION_KEY</code> and <code>FIREBASE_SERVICE_ACCOUNT_JSON</code>.
               </>
             )}
           </p>
         </div>
       )}
 
-      {/* Provider Cards */}
-      <div className="cards-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
+      {/* Provider Cards — Zero Manual Model Selection! */}
+      <div className="cards-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))' }}>
         {AI_PROVIDERS.map((meta) => {
           const rec = records[meta.id];
           const d = drafts[meta.id];
@@ -366,7 +385,7 @@ export const ApiKeyManager: React.FC<Props> = ({
               <div className="between">
                 <div>
                   <strong style={{ fontSize: 15, color: palette.onBackground }}>
-                    {meta.displayName} {meta.id === 'gemini' ? '(Default)' : ''}
+                    {meta.displayName}
                   </strong>
                   <div className="muted" style={{ fontSize: 11 }}>{meta.description}</div>
                 </div>
@@ -377,7 +396,10 @@ export const ApiKeyManager: React.FC<Props> = ({
 
               {rec?.configured && (
                 <div className="between" style={{ fontSize: 12, color: palette.secondary }}>
-                  <span>Stored key: {rec.maskedKey}</span>
+                  <span>
+                    Stored key: {rec.maskedKey}
+                    {rec.inheritedFromCustom ? ' (Preserved)' : ''}
+                  </span>
                   {isAct && (
                     <span className="row" style={{ gap: 4, color: palette.success }}>
                       <CheckCircle2 size={14} /> Active
@@ -412,28 +434,6 @@ export const ApiKeyManager: React.FC<Props> = ({
                     <option value="anthropic_compatible">Anthropic-Compatible (/messages)</option>
                   </select>
                 </>
-              )}
-
-              <label className="muted" style={{ fontSize: 11 }}>Model Selection</label>
-              {meta.models.length > 1 ? (
-                <select
-                  className="hud-select"
-                  value={d.model}
-                  onChange={(e) => updateDraft(meta.id, { model: e.target.value })}
-                  disabled={!user || d.busy}
-                >
-                  {meta.models.map((m) => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  className="hud-input"
-                  placeholder="Model identifier"
-                  value={d.model}
-                  onChange={(e) => updateDraft(meta.id, { model: e.target.value })}
-                  disabled={!user || d.busy}
-                />
               )}
 
               {showInput && (
@@ -476,7 +476,7 @@ export const ApiKeyManager: React.FC<Props> = ({
                     onClick={() => void handleSave(meta.id)}
                     disabled={!user || d.busy || !d.apiKey.trim()}
                   >
-                    Save & Activate
+                    Save &amp; Activate
                   </button>
                 ) : (
                   <>
@@ -500,7 +500,7 @@ export const ApiKeyManager: React.FC<Props> = ({
                     )}
                   </>
                 )}
-                {rec?.configured && (
+                {rec?.configured && !rec.inheritedFromCustom && (
                   <button
                     type="button"
                     className="hud-btn danger"
